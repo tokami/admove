@@ -13,13 +13,15 @@ plot_pref_grid(
   combine_cov = FALSE,
   combine.sea = FALSE,
   main = NULL,
-  col = hcl.colors(14, "YlOrRd", rev = TRUE),
+  col = NULL,
+  legend = NULL,
+  scale = c("shared", "panel"),
   ci = 0.95,
   plot_land = FALSE,
   auto_layout = TRUE,
   add = FALSE,
-  xlab = "x",
-  ylab = "y",
+  xlab = NULL,
+  ylab = NULL,
   bg = NULL,
   asp = 2,
   ...
@@ -31,8 +33,9 @@ plot_pref_grid(
 \item{type}{Character string specifying which preference surface to plot:
 \code{"taxis"} (default) or \code{"diffusion"}.}
 
-\item{select_cov}{Optional index vector specifying which covariates to plot.
-If \code{NULL}, all available covariates for the selected \code{type} are used.}
+\item{select_cov}{Optional index vector specifying which fields of the role
+to plot (columns of \code{alpha} or \code{beta}, in the order of \code{conf$taxis} or
+\code{conf$diffusion}). If \code{NULL}, all fields of the role are used.}
 
 \item{select.y}{Optional time slice to use from the covariate field. If
 \code{NULL}, the first available layer is used.}
@@ -48,11 +51,22 @@ selected seasonal components before plotting. Default is \code{FALSE}.}
 
 \item{main}{Optional main title for the plot panels.}
 
-\item{col}{Colours for the preference surface. Defaults to
-\code{hcl.colors(14, "YlOrRd", rev = TRUE)}.}
+\item{col}{Colour palette for the preference surface. Default: \code{NULL}, the
+light teal palette for estimated quantities shared with \code{\link[=plot_taxis]{plot_taxis()}},
+\code{\link[=plot_advection]{plot_advection()}} and \code{\link[=plot_diffusion]{plot_diffusion()}}.}
 
-\item{ci}{Confidence level for pointwise confidence intervals. Default is
-\code{0.95}.}
+\item{legend}{Logical; if \code{TRUE}, a colour bar is drawn (see \code{scale}).
+Default: \code{NULL}, which means \code{TRUE} when \code{auto_layout = TRUE} and
+\code{add = FALSE}.}
+
+\item{scale}{Colour scale of a figure with several panels: \code{"shared"}
+(default), one range for all panels and a single colour bar to the right
+of the figure; \code{"panel"}, each panel coloured over its own range with its
+own colour bar, e.g. when one covariate or season is much weaker than the
+others and would look flat on the shared scale.}
+
+\item{ci}{Currently not used (the surfaces are drawn without confidence
+intervals). Default is \code{0.95}.}
 
 \item{plot_land}{Logical; if \code{TRUE}, land masses are added to the plot.
 Default is \code{FALSE}.}
@@ -63,9 +77,11 @@ automatically. Default is \code{TRUE}.}
 \item{add}{Logical; if \code{TRUE}, the preference surface is added to an
 existing plot. If \code{FALSE} (default), a new plot is created.}
 
-\item{xlab}{Label for the x-axis. Default is \code{"x"}.}
+\item{xlab}{Label for the x-axis. If \code{NULL} (default), \code{"x"} with the
+spatial units in brackets, e.g. \code{"x [km]"} (\code{"lon [°]"} for degrees).}
 
-\item{ylab}{Label for the y-axis. Default is \code{"y"}.}
+\item{ylab}{Label for the y-axis. If \code{NULL} (default), \code{"y"} with the
+spatial units in brackets, e.g. \code{"y [km]"} (\code{"lat [°]"} for degrees).}
 
 \item{bg}{Optional background colour for the plotting device. If \code{NULL}
 (default), the current background setting is used.}
@@ -73,7 +89,7 @@ existing plot. If \code{FALSE} (default), a new plot is created.}
 \item{asp}{Positive numeric value giving the target aspect ratio
 (columns / rows) for multi-panel plot arrangements. Default is \code{2}.}
 
-\item{...}{Additional arguments passed to \code{\link[=plot]{plot()}} when a new plot is
+\item{...}{Additional arguments passed to \code{\link[base:plot]{base::plot()}} when a new plot is
 created.}
 }
 \value{
@@ -94,5 +110,7 @@ Preference surfaces can be plotted separately or combined across covariates
 (\code{combine_cov = TRUE}) and/or seasons (\code{combine.sea = TRUE}).
 
 For simulated objects of class \code{admove_sim}, the preference surface is
-reconstructed from the simulated covariates and parameter values.
+evaluated with the true parameters (\code{x$par_true}) in the same way.
+
+\code{combine_cov = TRUE} requires all selected covariates on the same raster.
 }

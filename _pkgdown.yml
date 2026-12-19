@@ -1,8 +1,5 @@
 url: https://tokami.github.io/admove/
 
-home:
-  title: Estimating animal movement with advection–diffusion models
-
 authors:
   Tobias Mildenberger:
     href: https://github.com/tokami
@@ -26,21 +23,178 @@ development:
 
 navbar:
   structure:
-    left:  [reference, articles, news]
-    right: [search, github]
+    left:  [intro, reference, articles, news]
+    right: [search, github, lightswitch]
+
+home:
+  title: Estimating animal movement with advection–diffusion models
+  sidebar:
+    structure: [links, license, citation, authors, funding, dev]
+    components:
+      funding:
+        title: Funding
+        text: The development of *admove* was cofunded by the European Union.
+
+figures:
+  bg: white
 
 articles:
 - title: Getting started
   contents:
-  - tutorial
-  - preparing-tags
-  - preparing-covariates
-  - spatial-grids
+  - admove
+  - articles/basic-workflow
+- title: Preparing data
+  contents:
+  - articles/preparing-tags
+  - articles/preparing-covariates
+  - articles/spatial-grids
 - title: Simulation
   contents:
-  - simulation
+  - articles/simulation
 
-news:
-  releases:
-  - text: Version 0.1.0
-    href: https://github.com/tokami/admove/blob/main/admove/NEWS.md
+reference:
+- title: Tagging data
+  desc: Prepare, check and summarise mark-recapture, mark-resight and data-storage tags.
+  contents:
+  - prep_tags
+  - check_tags
+  - combine_tags
+  - subset-admove_tags
+  - add_candidates
+  - get_ctags
+  - get_dtags
+  - get_stags
+  - get_recaptured_tags
+  - get_releases
+  - get_dim_tags
+  - cov_at_tags
+  - summarise_tags
+- title: Covariates and flow fields
+  desc: Covariates (scalar fields; taxis, diffusion) and flow fields (vector fields such as currents; transport).
+  contents:
+  - prep_cov
+  - check_cov
+  - fill_cov
+  - aggregate_cov
+  - subset-admove_cov
+  - make_x_y_cov
+  - summarise_cov
+  - prep_flow
+- title: Spatial grids
+  contents:
+  - create_grid
+  - check_grid
+  - add_buffer
+  - bbox_grid
+  - get_neighbours
+  - dim.admove_grid
+  - x_centers
+  - y_centers
+  - summarise_grid
+- title: Model data and configuration
+  desc: Assemble the data, set field roles and build parameters and maps.
+  contents:
+  - setup_data
+  - summarise_data
+  - default_conf
+  - check_conf
+  - set_seasons
+  - set_release_events
+  - default_par
+  - check_par
+  - default_map
+- title: Fitting
+  contents:
+  - admove
+  - add_sdreport
+  - add_report
+  - add_predictions
+  - summarise_fit
+  - logLik.admove
+  - model_version_info
+  - print-admove
+- title: Predictions
+  desc: Advection and its components, predicted tag positions, release distributions and occupancy (no refit needed).
+  contents:
+  - get_advection
+  - tag_predictions
+  - summarise_tag_pred
+  - release_predictions
+  - tag_occupancy
+- title: Plotting
+- subtitle: Fitted models
+  contents:
+  - plot_fit
+  - plot_advection
+  - plot_diffusion
+  - plot_pref_func
+  - plot_pref_grid
+  - plot_compare
+  - plot_compare_one
+- subtitle: Predictions
+  contents:
+  - plot_tag_pred
+  - plot_tag_resid
+  - plot_release_pred
+  - plot_tag_occupancy
+- subtitle: Data
+  contents:
+  - plot_data
+  - plot_tags
+  - plot_cov
+  - plot_flow
+  - plot_grid
+  - plot_sim
+- subtitle: Helpers
+  contents:
+  - plot_land
+  - add_lab
+- title: Simulation
+  contents:
+  - sim_data
+  - sim_tags
+  - sim_cov
+  - sim_release_events
+  - default_sim_par
+  - default_sim_funcs
+- title: Spatial reference
+  desc: Coordinate reference system, units and scaling of stored coordinates.
+  contents:
+  - create_sref
+  - sref
+  - sref-set
+  - add_sref
+  - transform_sref
+  - scale_sref
+  - crs
+  - crs-set
+  - crs_scale
+  - crs_scale-set
+  - units_space
+  - units_space-set
+  - admove-st_crs
+  - print.admove_sref
+- title: Time reference
+  desc: Time origin, units and period, and conversion between dates and model time.
+  contents:
+  - create_tref
+  - tref
+  - tref-set
+  - add_tref
+  - shift_tref
+  - scale_tref
+  - tref_equal
+  - origin
+  - origin-set
+  - period
+  - period-set
+  - units_time
+  - units_time-set
+  - date_2_time
+  - time_2_date
+  - print.admove_tref
+- title: Data sets
+  contents:
+  - skjepo
+  - northsea
+  - montagus_harrier

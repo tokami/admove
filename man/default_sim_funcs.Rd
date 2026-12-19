@@ -16,26 +16,36 @@ default_sim_funcs(dat, conf, par, funcs = NULL)
 
 \item{funcs}{An optional named list of user-supplied functions that
 overwrite the corresponding defaults. Allowed names are \code{"tax"},
-\code{"dif"}, \code{"ddif"}, and \code{"adv"}.}
+\code{"dif"}, \code{"ddif"}, and \code{"transport"} (the transport by
+the flow fields plus the constant drift, an \code{n x 2} matrix of
+velocities).}
 }
 \value{
 A named list of simulation functions with elements \code{tax},
-\code{dif}, \code{ddif}, and \code{adv}.
+\code{dif}, \code{ddif}, \code{adv} and \code{key} (\code{NULL} without
+a key).
 }
 \description{
 Constructs default function objects used for simulation in \code{admove},
 including functions for taxis, diffusion, the spatial gradient of
-diffusion, and advection.
+diffusion, and the transport plus constant drift.
 }
 \details{
 If covariate data are available in \code{dat}, the default functions are
 constructed from the parameter values and interpolated covariate fields.
-This allows taxis, diffusion, and advection to vary in space and time.
+This allows taxis, diffusion, transport and constant drift to vary in space
+and time.
 
 If no covariate data are available, simple default functions are returned:
-diffusion is constant, and taxis, advection, and the gradient of diffusion
-are set to zero.
+diffusion is constant, and taxis, transport, constant drift and the
+gradient of diffusion are set to zero.
 
 User-supplied functions in \code{funcs} replace the corresponding default
 functions in the returned list.
+
+The default functions change in time only at the covariate slices, seasons
+and flow field slices, which \code{key(t)} labels. The CTMC simulator
+reuses its transition probabilities while the key stays the same. A user
+function for \code{tax}, \code{dif} or \code{transport} drops the key, unless
+\code{funcs} supplies its own.
 }

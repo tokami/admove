@@ -5,12 +5,13 @@
 \title{Simulate a complete admove data set}
 \usage{
 sim_data(
-  grid = NULL,
-  cov = NULL,
+  x = NULL,
+  fields = NULL,
   par = NULL,
   dat = NULL,
   conf = NULL,
   fit = NULL,
+  grid = NULL,
   trange = NULL,
   dt = NULL,
   simulate_cov = FALSE,
@@ -18,15 +19,17 @@ sim_data(
   nt = NULL,
   rho_t = 0.85,
   sd = 2,
-  h = 0.2,
   nu = 2,
-  rho_s = 0.8,
+  rho_s = NULL,
   delta = 0.1,
   zrange = c(20, 28),
   matern = TRUE,
   sim_buffer = TRUE,
   knots_tax = NULL,
   knots_dif = NULL,
+  n_knots_tax = NULL,
+  n_knots_dif = NULL,
+  seasonal_fields = NULL,
   release_events = NULL,
   n_release_events = 10,
   trange_rel = NULL,
@@ -40,8 +43,13 @@ sim_data(
   n_stags = 0,
   n_ctags = 100,
   n_resightings = c(1, 5),
-  sim_engine = 1,
-  use_reject = FALSE,
+  n_candidates = 1,
+  candidate_sd = NULL,
+  effort = NULL,
+  release = c("uniform", "effort"),
+  prop_remote = 0,
+  popup_duration = NULL,
+  sim_engine = "kf",
   n_reject = 100,
   target_dif_frac = 1/300,
   target_tax_frac = 1/10,
@@ -51,33 +59,63 @@ sim_data(
 )
 }
 \arguments{
-\item{grid}{Optional spatial grid used for simulation. If not already an
-\code{admove_grid}, it is converted using \code{\link[=create_grid]{create_grid()}}.}
+\item{x}{Any admove object to simulate from. It is recognised by its class
+and used as the argument it describes: a fitted model (\code{admove}) or
+simulation (\code{admove_sim}) as \code{fit}, a data object
+(\code{admove_data}) as \code{dat}, fields (\code{admove_cov},
+\code{admove_cov_list}, \code{admove_flow}, or a list of them) as
+\code{fields}, and anything else as \code{grid}. Arguments given explicitly
+always take precedence, so single pieces of a fitted model can be
+replaced, for instance \code{sim_data(fit, grid = new_grid)}. May be
+\code{NULL}, in which case the individual arguments are used.}
 
-\item{cov}{Optional covariate fields. If \code{NULL}, or if
-\code{simulate_cov = TRUE}, covariates are simulated internally using
-\code{\link[=sim_cov]{sim_cov()}}.}
+\item{fields}{Optional named list of fields as for \code{\link[=setup_data]{setup_data()}}:
+covariates (scalar fields, \code{\link[=prep_cov]{prep_cov()}}) and flow fields (vector fields,
+\code{\link[=prep_flow]{prep_flow()}}). They replace all fields of \code{dat} or \code{fit}. If
+\code{NULL}, the fields of \code{dat} or \code{fit} are used. A
+covariate is simulated with \code{\link[=sim_cov]{sim_cov()}} when there are no fields at all,
+or with \code{simulate_cov = TRUE} (one per covariate, at least one).
+Flow fields alone simulate without a covariate: no taxis and a constant
+diffusion. The roles of the fields are those of \code{conf} (see
+\code{\link[=default_conf]{default_conf()}}); the transport moves the tags for the fields in
+\code{conf$transport} with a non-zero \code{par$gamma} (by default 1:
+the tags drift with the field, see \code{\link[=default_sim_par]{default_sim_par()}}), or with a
+non-zero \code{par$drift_const}.}
 
-\item{par}{Optional named list of simulation parameters. Missing parameters
-are filled using \code{\link[=default_sim_par]{default_sim_par()}}.}
+\item{par}{Optional named list of simulation parameters, overriding the
+estimates of \code{fit}. Missing parameters are filled using
+\code{\link[=default_sim_par]{default_sim_par()}}.}
 
 \item{dat}{Optional \code{admove_data} object used as a template for the
-simulation. If supplied, missing inputs such as grid, covariates, time
-range, and spline knots are extracted from it.}
+simulation, overriding the data of \code{fit}. If supplied, missing
+inputs such as grid, covariates, time range, and spline knots are
+extracted from it.}
 
-\item{conf}{Optional configuration list for the movement model.}
+\item{conf}{Optional configuration list for the movement model. It is used
+for the simulation and returned with the simulated data. If \code{NULL},
+the configuration of \code{fit} is used, or \code{\link[=default_conf]{default_conf()}}.}
 
-\item{fit}{Optional fitted \code{admove} model. If supplied, the simulation
-can reuse information from the fitted model, such as the original data
-object.}
+\item{fit}{Optional fitted \code{admove} model, or an \code{admove_sim}
+object. If supplied, the simulation reuses the data object, the estimated
+parameters, and the configuration of the fitted model, unless \code{dat},
+\code{par}, or \code{conf} are given explicitly.}
+
+\item{grid}{Optional spatial grid used for simulation. If not already an
+\code{admove_grid}, it is converted using \code{\link[=create_grid]{create_grid()}}. If no grid is
+given, it is taken from \code{dat} or \code{fit}, or derived from the
+fields (covariates or flow fields).}
 
 \item{trange}{Numeric vector of length 2 giving the simulation time range.
 If \code{NULL}, a default range is used or extracted from \code{dat}.}
 
-\item{dt}{Optional model time-step size.}
+\item{dt}{Optional interval at which tag positions are recorded, passed to
+\code{\link[=sim_tags]{sim_tags()}} as \code{dt_tags} (movement is integrated on a finer grid,
+see there).}
 
-\item{simulate_cov}{Logical; if \code{TRUE}, covariate fields are simulated
-even when covariates are already available from \code{dat} or \code{fit}.}
+\item{simulate_cov}{Logical; if \code{TRUE}, the covariates are
+simulated even when they are already available from \code{fields},
+\code{dat} or \code{fit}, and one is added to flow fields alone. A
+simulated covariate takes the time reference of the flow fields, if any.}
 
 \item{simple}{Logical; if \code{TRUE}, simple deterministic covariate fields
 are simulated instead of random fields.}
@@ -89,12 +127,11 @@ fields.}
 
 \item{sd}{Standard deviation used in the simulation of covariate fields.}
 
-\item{h}{Parameter controlling the covariate precision or covariance
-structure.}
-
 \item{nu}{Smoothness parameter of the Matérn covariance structure.}
 
-\item{rho_s}{Spatial range parameter of the Matérn covariance structure.}
+\item{rho_s}{Spatial range parameter of the Matérn covariance structure,
+in the units of the grid axes. If \code{NULL} (default), 8 times the mean
+cell size; see \code{\link[=sim_cov]{sim_cov()}}.}
 
 \item{delta}{Small positive value added for numerical stability in the
 precision matrix.}
@@ -111,6 +148,20 @@ a one-cell buffer before covariates are simulated.}
 \item{knots_tax}{Optional knot locations for the taxis component.}
 
 \item{knots_dif}{Optional knot locations for the diffusion component.}
+
+\item{n_knots_tax, n_knots_dif}{Optional number of default knots per
+covariate for the taxis and diffusion components, placed at quantiles of
+the whole covariate field (the tags do not exist yet when the knots are
+set, so not at the tags as in \code{\link[=setup_data]{setup_data()}}). Ignored if the corresponding
+knot matrix is supplied. If \code{NULL}, the knots of a supplied data
+object or model are kept, and otherwise the defaults of \code{\link[=setup_data]{setup_data()}} (3
+and 1) are used.}
+
+\item{seasonal_fields}{Optional logical: whether the fields repeat every
+seasonal period, as in \code{\link[=setup_data]{setup_data()}} (one value, one per field, or a
+named vector). If \code{NULL}, the setting of a supplied data object or
+model is kept for the fields it has (by name; not for simulated scalar
+fields), and otherwise \code{FALSE}.}
 
 \item{release_events}{Optional data frame or matrix of release events. If
 \code{NULL}, release events are simulated internally using
@@ -144,14 +195,29 @@ are simulated.}
 \item{n_resightings}{Integer vector giving the minimum and maximum number of
 resightings for mark-resight tags.}
 
-\item{sim_engine}{Integer specifying the simulation engine: \code{1} for
-continuous-space simulation and \code{2} for CTMC-based grid simulation.}
+\item{n_candidates}{Integer; number of candidate positions to give the final
+recapture of each simulated mark-recapture tag (default \code{1}, an exactly
+known recapture). See \code{\link[=sim_tags]{sim_tags()}}.}
 
-\item{use_reject}{Logical; if \code{TRUE}, invalid simulated locations are
-rejected and redrawn where relevant.}
+\item{candidate_sd}{Numeric; spread of the simulated candidate positions
+around the true recapture. See \code{\link[=sim_tags]{sim_tags()}}.}
 
-\item{n_reject}{Maximum number of rejection attempts used in rejection-based
-simulation steps.}
+\item{effort}{Experimental (requires \code{options(admove.experimental = TRUE)}); leave at
+\code{NULL}.}
+
+\item{release}{Where release events are placed: \code{"uniform"}
+(default). \code{"effort"} is experimental.}
+
+\item{prop_remote, popup_duration}{Used with the experimental effort module
+only.}
+
+\item{sim_engine}{Simulation engine: \code{"kf"} for continuous-space
+simulation and \code{"ctmc"} for CTMC-based grid simulation. The numbers
+\code{1} and \code{2} are accepted as aliases.}
+
+\item{n_reject}{Maximum number of attempts to redraw a movement step that
+leaves the valid grid cells. \code{0} turns rejection off. A step that is
+still invalid after all attempts is not taken. See \code{\link[=sim_tags]{sim_tags()}}.}
 
 \item{target_dif_frac}{Target diffusion strength as a fraction of the
 characteristic spatial scale squared per unit time, used by
@@ -183,6 +249,15 @@ The function provides a convenient way to generate a complete simulation
 setup for \code{admove}. Depending on the supplied inputs, it can reuse an
 existing grid, covariates, or fitted model, or simulate these components
 from scratch.
+
+Inputs are merged from the outside in: what is given explicitly is used
+first, anything still missing is taken from \code{dat}, then from
+\code{fit}, and whatever remains is simulated or defaulted. Replacing a
+component of a fitted model therefore works as expected: the data object of
+the model is rebuilt around the new grid, covariates, knots or time range,
+and its estimated parameters and configuration are only carried over while
+they still describe the covariate and seasonal structure of the simulated
+data.
 
 Covariates are simulated with \code{\link[=sim_cov]{sim_cov()}} if needed. Tag release events are
 either provided directly or generated with \code{\link[=sim_release_events]{sim_release_events()}}. Tag data

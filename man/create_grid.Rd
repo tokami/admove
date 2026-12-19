@@ -10,6 +10,7 @@ create_grid(
   xrange = NULL,
   yrange = NULL,
   select = FALSE,
+  mask = NULL,
   crs = NULL,
   units = NULL,
   crs_scale = NULL,
@@ -34,24 +35,46 @@ directions. If \code{NULL}, a default value is derived from the spatial
 extent.}
 
 \item{xrange}{Numeric vector of length 2 giving the range of the x
-dimension of the spatial domain. Ignored if extracted from \code{x}.}
+dimension of the spatial domain. If \code{x} is supplied as well,
+\code{xrange} takes precedence over the extent of \code{x} and is given in
+the stored units of \code{x}.}
 
 \item{yrange}{Numeric vector of length 2 giving the range of the y
-dimension of the spatial domain. Ignored if extracted from \code{x}.}
+dimension of the spatial domain. If \code{x} is supplied as well,
+\code{yrange} takes precedence over the extent of \code{x} and is given in
+the stored units of \code{x}.}
 
 \item{select}{Controls which cells are retained in the grid. If
 \code{FALSE} (default), all eligible cells are kept. If \code{TRUE} or an
 integer value, cells can be selected interactively. If a numeric vector of
 length greater than 1 is supplied, it is interpreted as cell indices to
-retain; if all supplied indices are negative, those cells are removed.}
+retain; if all supplied indices are negative, those cells are removed.
+The indices are positions in the full rectangle of cells (column-major,
+as \code{which(is.na(grid$celltable))}), not the cell numbers in
+\code{celltable}; to drop cells by number use
+\code{-which(grid$celltable \%in\% ids)}. Cells missing in \code{x}
+(a grid, data or covariate) stay missing.}
 
-\item{crs}{Optional coordinate reference system for the grid.}
+\item{mask}{Optional land/water mask applied after all other cell
+selection. \code{NULL} (default) keeps all cells, \code{"water"} drops
+cells whose centre lies on land, and \code{"land"} drops cells whose centre
+lies in water. Uses the bundled Natural Earth 1:110m land polygons and
+requires a CRS in the spatial reference of the grid (see
+\code{\link{add_sref}}) and the \pkg{sf} package.}
 
-\item{units}{Optional spatial units for the grid, for example
-\code{"degree"}, \code{"m"}, or \code{"km"}.}
+\item{crs}{Optional coordinate reference system for the grid, as an EPSG
+code, a WKT or PROJ string, or an \code{sf::crs} object (all equivalent).
+Ignored if \code{x} carries its own spatial reference.}
 
-\item{crs_scale}{Optional scaling between CRS units and the numeric units
-used in the grid.}
+\item{units}{Optional spatial units in which the grid is stored, for
+example \code{"degree"}, \code{"m"}, or \code{"km"}. Without \code{x},
+\code{xrange}, \code{yrange} and \code{cellsize} are given in these
+units, which may differ from the unit of \code{crs}: a metre-based
+projection with \code{units = "km"} takes ranges in km. Defaults to the
+unit of \code{crs}.}
+
+\item{crs_scale}{Optional scaling between CRS units and the stored units,
+an alternative to \code{units} (see \code{\link{create_sref}}).}
 
 \item{plot_land}{Logical; if \code{TRUE}, land masses are added to plots,
 where supported.}

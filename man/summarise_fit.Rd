@@ -25,3 +25,33 @@ A summary object, typically printed for inspection.
 Summarises the main results of a fitted \code{admove} model, including
 parameter estimates and, where available, associated uncertainty measures.
 }
+\details{
+The parameter table has one row per estimated parameter. Elements that are
+held equal by the parameter map (e.g. the \eqn{x}- and \eqn{y}-direction
+transport coefficients, which \code{\link[=default_map]{default_map()}} couples) are a single
+estimated parameter and are therefore shown once, with a row name listing
+all element indices they cover, such as \code{gamma3,6}. Fixed elements
+(\code{NA} in the map) are omitted, so the number of rows matches the model
+degrees of freedom reported by \code{\link[=logLik]{logLik()}}.
+
+The taxis scaling parameter \code{kappa} is fixed rather than estimated (see
+\code{\link[=default_par]{default_par()}}) and is reported separately above the table.
+
+The summary opens with a list of convergence checks. The fit passes only if
+all of them pass:
+\itemize{
+\item the optimizer reports convergence (\code{fit$opt$convergence == 0});
+"false convergence" fails;
+\item the objective at the estimates is finite;
+\item the largest absolute gradient component is below \code{grad_tol}
+(see \code{\link[=admove]{admove()}});
+\item no estimate sits on a lower or upper bound given to \code{\link[=admove]{admove()}};
+\item the AD gradient agrees with a finite-difference gradient at the
+estimates (\code{fd_check} in \code{\link[=admove]{admove()}}; catches a jagged objective);
+\item the Hessian is positive definite (\code{fit$sdrep$pdHess});
+\item all parameter standard errors are finite.
+}
+The last two need \code{\link[=add_sdreport]{add_sdreport()}} and are shown as not checked without it.
+The results are stored in \code{fit$convergence} (\code{NA} = not
+checked).
+}

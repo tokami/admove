@@ -1,8 +1,8 @@
 Package: admove
 Type: Package
 Title: Estimating animal movement with advection–diffusion models
-Version: 0.1.3
-Date: 2026-07-15
+Version: 0.4.3
+Date: 2026-12-18
 Authors@R:
     c(person("Tobias", "Mildenberger",
            role = c("aut", "cre"),
@@ -27,8 +27,6 @@ Depends:
     RTMB (>= 1.0)
 Imports:
     Matrix,
-    mvtnorm,
-    abind,
     lubridate
 Suggests:
     knitr,
@@ -42,6 +40,7 @@ Suggests:
     withr,
     testthat (>= 3.0.0)
 LazyData: true
+LazyDataCompression: xz
 License: GPL (>= 3)
 URL: https://tokami.github.io/admove/, https://github.com/tokami/admove
 BugReports: https://github.com/tokami/admove/issues
@@ -50,4 +49,4 @@ Roxygen: list(markdown = TRUE)
 Config/testthat/edition: 3
 VignetteBuilder: knitr, rmarkdown
 NeedsCompilation: yes
-Config/roxygen2/version: 8.0.0
+Config/roxygen2/version: 8.1.2

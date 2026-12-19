@@ -1,0 +1,1765 @@
+#+TITLE: admove: code notes
+#+OPTIONS: toc:nil
+# No first-line paragraph indent; blank line between paragraphs instead.
+#+LATEX_HEADER: \setlength{\parindent}{0pt}
+#+LATEX_HEADER: \setlength{\parskip}{0.6\baselineskip}
+# Lists flush with the text margin rather than indented.
+#+LATEX_HEADER: \usepackage{enumitem}
+#+LATEX_HEADER: \setlist{leftmargin=*,labelsep=0.5em,topsep=0.3\baselineskip,itemsep=0.2\baselineskip,parsep=0pt}
+
+Reference for the admove source: what each piece does, why it is written that
+way, and what breaks if it is changed. The =##= comments in =R/= and
+=tests/testthat/= point to the sections below by name, so the comments can stay
+short. Keep the section titles stable, and update a section when the code it
+describes changes. The notes describe the current code only; history is in git.
+
+The model and its notation follow the methods paper. The drift is
+\[ \boldsymbol{\mu}(\mathbf{x},t) = \kappa\,\nabla h(\mathbf{x},t)
+   + \sum_f \boldsymbol{\gamma}_f \odot \mathbf{w}_f(\mathbf{x},t) + \mathbf{c}, \]
+i.e. taxis (preference surface \(h\), fixed scale \(\kappa\)), transport (flow
+fields \(\mathbf{w}_f\), coefficients =gamma=) and the constant drift
+\(\mathbf{c}\) (=drift_const=). /Advection/ is the whole drift. The diffusion
+rate is \(D(\mathbf{x},t)\), with \(\log D\) a sum of smooths like \(h\). The
+CTMC engine works on grid cells; the KF engine carries a mean \(\mathbf{m}\)
+and a variance \(P\) per coordinate.
+
+* Observation variance from the data
+
+Code: =conf$obs_var_type= (one per tag type: data-storage, mark-resight,
+mark-recapture), =.kf_obs_var()= (=R/kf.R=), =.ctmc_obs_dist()= (=R/ctmc.R=)
+
+The settings are ="none"=, ="all_but_last"=, ="all"= and ="data"= (codes 0-3,
+still accepted and normalised by =check_conf()=; =nll()= reads the codes). With
+="data"= the predictive variance is \(F = P^{-} + (\sigma^x, \sigma^y)^2\) with
+\(\sigma\) from the per-row =sdx=/=sdy= columns instead of an estimated
+\(\sigma\) (=logSdO=) -- the case of a known per-position precision (e.g.
+geolocation error ellipses). =admove()= stops if the columns are
+missing; a row with =NA= in them is scored as exact (KF and CTMC).
+
+="all_but_last"= is resolved against the last observation *event* of the tag
+(=.tag_events()=, =R/utility.R=), not against the number of time points of the
+tag's time grid. The grid has more points than the tag has rows, so comparing
+against it would give every observation an error variance and make
+="all_but_last"= behave like ="all"=. Comparing events also keeps all candidate
+positions of an ambiguous final observation on the same footing, since they
+share one event.
+
+* Ambiguous recapture locations (several candidates per event)
+
+A recapture reported as one of \(K\) alternatives (e.g. one of several ports or
+grid cells) is stored as \(K\) rows of one *event*, with probabilities
+\(\rho_k \ge 0\), \(\sum_k \rho_k = 1\) (=prob=; =check_tags()= enforces
+both). Exactly one of them is the true position,
+so the densities are *mixed*, not multiplied:
+\[ L_{\text{event}} = \sum_{k=1}^{K} \rho_k\, f_k , \qquad
+   \log L_{\text{event}} = \operatorname{logsumexp}_k \big( \log \rho_k + \log f_k \big), \]
+accumulated with =RTMB::logspace_add= (=.logsumexp_ad()=, =R/utility.R=): a
+plain \(\log\sum\exp\) underflows to \(-\infty\) as soon as one candidate is far
+enough away, which poisons the objective and every gradient, while the usual
+max-shift trick would need =max()=/=which.max()= -- non-smooth, and only
+available off the tape. Folding over =logspace_add= keeps the whole
+accumulation differentiable and on the tape. Per engine,
+\[ f_k = \phi\!\big(o_k^x; m^{-,x}, F^x\big)\,
+         \phi\!\big(o_k^y; m^{-,y}, F^y\big) \quad \text{(KF)}, \qquad
+   f_k = \textstyle\sum_{c} p_{c}^{-}\, q_{k}(c) \quad \text{(CTMC)}, \]
+with \(q_k(c)\) the observation probability of cell \(c\) for candidate \(k\)
+(the indicator of its cell, or the observation error integrated over the cell,
+\(\Delta\Phi_x \Delta\Phi_y\), normalised).
+
+The mixture is *exact* because only the last event of a tag may be ambiguous,
+and the release never (=check_tags()=). Every candidate is scored against the
+prediction conditioned on the earlier events (for a mark-recapture tag: the
+release), propagated to the candidate's own time, and the state is
+deliberately not updated at an ambiguous row, so no Gaussian (or cell) mixture
+posterior has to be propagated or collapsed. =conf$do_update= has no effect
+there.
+
+* Starting values: kappa and diffusion
+
+Code: =default_par()=, =.kappa_by_tag_type()=, =.diffusion_by_tag_type()=,
+=.knot_spacing()=, =.cov_scales_at_tags()= (=R/par.R=)
+
+Only \(\kappa\alpha\) is identifiable, so \(\kappa\) does not change the
+likelihood: the objective of a fit at one \(\kappa\), evaluated at another
+fit's \(\kappa\alpha\), agrees to all digits. It changes the *path* of nlminb,
+and on data whose \(\alpha\) surface has several local optima different
+\(\kappa\) end in different optima, all reporting "relative convergence".
+Compare objective values, never curves alone.
+
+All starting values use only the tag types enabled in =conf=
+(=.get_tags_in_use()=), and the steps of a tag (=.get_tag_steps()=) keep the
+most likely candidate of an ambiguous event, so candidates are not differenced
+against each other.
+
+** Diffusion start
+
+\(D_0 = \mathrm{median}(d^2/\Delta t) / (4\log 2)\) per tag type, geometric
+mean across types. Under the KF each axis gains variance \(2D\Delta t\), so
+\(d^2/\Delta t\) is exponential with mean \(4D\) and median \(4D\log 2\).
+Recovers \(D\) of a pure random walk to a few percent; drift and observation
+error bias it up (skjepo sim: 1.1x for mark-recapture tags, 2.2x for
+data-storage tags with simulated position error), which is the safe side for a
+start. A start at 0 (\(D = 1\) in data units) can be orders of magnitude off in
+km or m and leave nlminb stuck at "false convergence". \(\log D_0\) goes on
+every knot of the intercept field \(j_0\) of =beta= (the diffusion field with
+the most seasons, as in =.make_beta_map()=), nothing elsewhere: the smooths add
+across fields, so spreading it would multiply \(D\).
+
+When more than half the steps of a tag type have \(d = 0\) (recaptured at the
+release position; positions on a lattice) the median is 0 or round-off, which
+passes a =d0 > 0= check and gives "NA/NaN gradient evaluation" at the start.
+Below \(10^{-8}\) of the mean of \(d^2/\Delta t\) the start therefore falls back
+to the pure-diffusion MLE \(\sum d^2 / (4 \sum \Delta t)\); when no tag moved at
+all, =default_par()= uses \(h^2 / (4\,\mathrm{median}\,\Delta t)\), \(h\) the
+smallest cell side. The automatic KF step (=.kf_d0()=, =R/step.R=) uses the same
+helper.
+
+** Observation sd start
+
+=logSdO= starts at half the smallest cell side (=.kf_cellsize()=), not 0. On a
+unit-square domain sd = 1 in data units is the whole domain; nlminb's first
+steps then overshoot to an sd far below the cell size, where the next CTMC
+evaluation can exhaust memory (=std::bad_alloc=). In km or m, 1 is far too small
+instead. A fixed =logSdO= does not enter the likelihood (=.kf_obs_var()= and
+the CTMC observation step use it only for ="all_but_last"=/="all"=, which
+=default_map()= estimates), so only the path of fits that estimate it changes.
+
+** Kappa
+
+Balance the Fisher information on \(\alpha\) against that on \(\log D\). One
+unit of an \(\alpha\) coefficient changes the preference slope by about
+\(1/\Delta k\) (knot spacing), shifting the mean by \(\kappa G T/\Delta k\)
+against a variance \(2DT\) per axis: information
+\((\kappa G/\Delta k)^2 T/(2D)\). \(\log D\) carries \(O(1)\) per step. Hence
+
+\[ \kappa = \Delta k \sqrt{2 D_0 / T} \,/\, G_{\mathrm{rms}} , \]
+
+with \(T\) the median time between observations. \(G\) is the RMS gradient at
+the tags (nearest cell, no interpolation) because the information adds
+\(G^2\); the median gradient would understate a few steep positions. Without
+taxis knots \(\Delta k\) falls back to the sampled covariate range. Per tag
+type the value is the median over the fields of =conf$taxis=; the types are
+combined by their geometric mean, since pooling the steps would take \(T\) from
+the type with the most steps. Diffusion-only fields and flow fields do not
+enter. If no value can be computed, \(\kappa = h^2/\mathrm{median}\,\Delta t\),
+then 1; without taxis \(\kappa = 1\).
+
+On test data sets the default lies within a factor of about 0.5-7 of the
+\(\kappa\) that minimises the condition number of the Hessian at the optimum.
+
+* Flow fields and transport
+
+Code: =prep_flow()=, =.flow_convert_field()=, =.make_transport()=,
+=.flow_flatten()= (=R/flow.R=); =.role_transport()= (=R/habi.R=);
+=setup_data(fields = , seasonal_fields = )= (=R/data.R=); =conf$transport=,
+=transport_gamma=, =drift_const=, =n_seasons_transport=; =par$gamma=,
+=par$drift_const=. Which flow fields enter the transport is a role (see "Field
+roles").
+
+*Terminology* (as in the paper): advection is the whole drift \(\boldsymbol\mu\)
+= taxis + transport + constant drift. Vector fields are /flow fields/
+(=prep_flow()=, =dat$flow=), their role is the /transport/ (=conf$transport=),
+and \(\mathbf{c}\) is the constant drift (=drift_const=). The closure
+=.make_transport()= / =habi$transport= returns transport /plus/ constant drift,
+the part of \(\boldsymbol\mu\) besides the taxis; =add_predictions()= stores
+the two apart (=hFx/hFy=, =hC=) and =calc_mstar()= adds them up via
+=.pred_nontaxis()=, so its generator matches the likelihood's.
+=get_advection()= and =plot_advection()= (=R/advection.R=) rebuild every
+component from the same closures as the likelihood (=.advection_source()=).
+Stale conf, par and data names stop with a message (=.check_old_role_flags()=,
+=.check_old_par_names()=, =.check_field_names()=).
+
+Flow fields are a separate input from the scalar covariates: a velocity is a
+vector field with a physical meaning, and a scalar covariate driving a velocity
+is not rotation-invariant.
+
+The model term is
+\[ \mathbf{c}_s + \sum_f \boldsymbol\gamma_{fs} \odot \mathbf{w}_f(\mathbf{x}, t),
+   \qquad \mathbf{w}_f = (u_f, v_f), \]
+with \(s\) the transport season (=n_seasons_transport=, equal divisions of the
+period), \(\mathbf{c}_s\) the constant drift (=drift_const=, \(2\times\)
+seasons) and =gamma= \([2, \text{field}, \text{season}]\). Row 1 multiplies
+\(u\) (x), row 2 \(v\) (y). ="shared"= (default) ties the rows in the map (one
+coefficient per field, direction of the field kept); ="xy"= frees them, which
+depends on the grid orientation. =gamma= is absent without a field in
+=conf$transport=; =drift_const= always exists and is mapped off unless
+=conf$drift_const=.
+
+*Data layout.* =dat$flow= is a named list of =admove_flow= (=u=, =v=), in model
+units. The components are flattened in the order u, v of field 1, u, v of field
+2, ... (=.flow_flatten()=), and =dat$time_flow=, =dat$xrange_flow=,
+=dat$yrange_flow= and the interpolants in =.make_transport()= index that order.
+In =setup_data()= the fields travel as extra entries of =cov= (keys
+=".flow:<name>_u"=, =".flow:<name>_v"=) through sref/tref harmonisation, NA
+filling, grid pruning and the tag checks, and are split off before the splines,
+so every rule for covariates applies to them without being duplicated.
+=check_cov()= drops all-NA fields, which would misalign the split: the keys are
+matched by name and a missing one is an error.
+
+*Climatologies.* =setup_data(seasonal_fields = )= (one flag per field; a
+vector field's is stored in =dat$seasonal_flow=, a scalar field's in
+=dat$seasonal_cov=) wraps \(t\) into the cycle before a field slice is chosen.
+During =setup_data()= the u and v entries carry the field's flag inside
+=res$seasonal_cov=, so the NA pruning and time-range checks wrap them too.
+Three readers must agree on the wrapped slice: =.make_transport()='s =val()= and
+=slice()= (the CTMC generator cache keys on =slice()=), and =.ctmc_breaks()=,
+which replicates the slice starts of a seasonal field over the periods the tags
+span. A seasonal field gives the same likelihood as the field tiled over the
+years (=test-seasonal-transport.R=, KF and CTMC).
+
+*Unit conversion.* =prep_flow(units = "m/s")= (the default; also cm/s, mm/s,
+km/h, km/day, knots) expects geographic east/north components; =setup_data()=
+converts after the sref and tref are fixed. This needs =sf=, a CRS on the field
+and a standard time unit. Each cell centre is inverse-projected to lon/lat
+(CRS84) and the projection differentiated there,
+\(J = \partial(x, y)/\partial(\lambda, \varphi)\) in stored units per radian.
+With \(\dot\lambda = u/(N\cos\varphi)\) and \(\dot\varphi = v/M\) (WGS84 radii
+of curvature in the prime vertical and the meridian),
+\((\dot x, \dot y) = J\,(\dot\lambda, \dot\varphi)\), times seconds per model
+time unit. This covers lon/lat grids (the \(1/\cos\varphi\) of a degree of
+longitude) and projected grids (grid north rotated away from true north, and the
+non-radial stretch); the message reports the rotation range. The mean Earth
+radius instead of \(M, N\) would be off by up to ~0.7%. Ocean-model output on a
+native curvilinear grid is often grid-relative and must be rotated to east/north
+first. =units = NULL= skips the conversion. A time-unit rescale of a data object
+(=scale_tref()=) divides the stored velocities by the factor.
+
+*Starting values.* The model is linear in =gamma= and =drift_const=, so 0 is a
+valid start. But taxis and transport both explain drift, and the joint
+likelihood has separate basins. On simulated data (unit square, uniform current
+(0.4, 0.2), \(\gamma = 0.5\), simulation \(\kappa = 1\)) the fit from
+\(\alpha = 0, \gamma = 0\) can end in a hump-shaped taxis that takes the drift,
+with \(\gamma\) too small and an objective ~100 worse; from the truth, or from a
+fit with \(\alpha\) fixed first, it recovers \(\gamma\) and \(\alpha\). Two
+things combine:
+
+- *\(\kappa\) scale (the trigger).* =sim_data()= copies the simulation's
+  \(\kappa\) into =$par=, so the true \(\alpha\) can be far from \(O(1)\) (see
+  "Starting values: kappa and diffusion"). nlminb's first steps then move the
+  taxis much too far before \(\gamma\) takes the drift. With =default_par()='s
+  \(\kappa\) the default start finds the good optimum.
+- *Direction of the field relative to the preference gradient.* At
+  \(\gamma = 0\) the unexplained drift is the current. The trap appears when the
+  current runs against the covariate gradient in the release area, where taxis
+  would have to turn the preference round; along it the default start works.
+
+The objective along the straight line between the two optima is rugged, so
+these are separate basins, not a flat valley. Starting \(\beta\) at the true
+\(D\) does not help, so the diffusion start is not the cause. Real fits get
+=default_par()='s \(\kappa\), so they are less exposed, but not immune. The
+recovery test in =test-transport.R= uses the two-stage start.
+
+*KF and land.* A constant drift carries the KF mean of a long mark-recapture
+interval across land (NA covariate cells inside the bounding box) far more
+readily than taxis does; the likelihood is then NaN (see "Bounding-box clamp"
+and "Filling covariate gaps"). The simulator rejects moves onto land, so
+simulated data do not show it until the fit tries a large =gamma=.
+
+* Field roles
+
+Code: =setup_data(fields = , seasonal_fields = )=, =.split_fields()=,
+=.check_seasonal_fields()= (=R/data.R=); =conf$taxis=, =conf$diffusion=,
+=conf$transport=, =.roles()=, =.role_knots()=, =.role_nsea()=,
+=.check_field_names()= (=R/conf.R=); =.role_habi()=, =.role_transport()=
+(=R/habi.R=); =.nll_data()= (=R/fit.R=); =.fields_in_use()= (=R/ctmc.R=).
+
+Roles are model choices, so they are in =conf= and =dat= only holds fields:
+=setup_data(fields = )= takes one named list of =admove_cov= (scalar) and
+=admove_flow= (vector) fields and stores them by kind in =dat$cov= and
+=dat$flow=. The defaults (=default_conf()=) put all scalar fields in taxis and
+diffusion and all flow fields in the transport; =character(0)= switches a
+component off, =NULL= restores the default. Knots are kept for *every* scalar
+field, whatever its role, so changing a role never needs a new =dat=, but
+=par= and =map= are sized from the roles and must be rebuilt.
+
+*Indices.* =.roles(dat, conf)= turns the names into indices: =tax= and =dif=
+into =dat$cov=, =transport= into =dat$flow=. The columns of =alpha=, =beta= and
+=gamma=, the reported =pref_taxis_pred= / =pref_dif_pred= and every plot that
+pairs them with knots or prediction covariates follow these indices, in the
+order of the conf vectors. =.role_knots()= gives the matching knot columns.
+Anything that pairs a parameter column with =dat$knots_*[, j]= or
+=dat$pred$cov[, j]= directly is wrong for a non-default role: go through
+=.roles()=. =nll()= gets the indices as =dat$roles= from =.nll_data()=, and
+=nll()=, =.build_habi()= (predictions) and =default_sim_funcs()= build the habi
+objects through the one function =.role_habi()=, so the likelihood, the
+predictions and the simulator cannot disagree.
+
+*Constant diffusion.* =conf$diffusion = character(0)= is a constant
+diffusion: =.make_habi_const()=, =beta[1, 1, s]= per season, reading no field.
+Its seasons (=seasonal_dif=) follow the spline breakpoints of the scalar field
+with the most seasons (=roles$dif_sea=); only the breakpoints are read. It is
+deliberately not a single-knot smooth on some field: that would make the field
+count as used -- its extent would enter the KF clamp, its NA cells the
+simulator's rejection, its slices the time grid and the CTMC key -- so a field
+in no role would change the likelihood.
+
+*Fields in no role leave no trace.* The time grid (=.ctmc_breaks()=, the KF
+grid built from it, the automatic =min_dt= of =.min_slice_length()=) takes
+only the fields of a role, through =.fields_in_use()=; the KF clamp box and the
+interpolants in =nll()= / =.role_habi()= take them from =dat$roles= too.
+=test-roles.R= checks that data with an extra, time-varying field in no role,
+or under a constant diffusion, give the same nll (KF and CTMC), and that a role
+gives the likelihood of the full model with the other coefficients at 0.
+Without =dat$roles= (a data list built by hand) =.fields_in_use()= counts all
+fields.
+
+*No taxis* (=conf$taxis = character(0)=): no =alpha= at all (like =gamma=
+without flow fields), =logKappa= 0, =pref_taxis_pred= not reported.
+
+*Names are required.* Roles refer to fields by name; =setup_data()= names
+unnamed fields =field1=, ... and requires names to be unique across both kinds.
+Unnamed =dat$cov= would make the default roles silently empty (no taxis), so
+=.check_field_names()= stops instead; it also stops on a =dat$adv= entry.
+
+*No scalar field at all.* With only vector fields (=setup_data(fields =
+list(cur = cur))=) the defaults are no taxis, constant diffusion (one season:
+no breakpoints to follow) and transport on all vector fields; both engines fit,
+predict and summarise. =sim_data()= simulates such data
+without adding a scalar field. Its default =gamma= is 1, passive drift with the
+field, so a current passed to the simulator moves the tags. A simulated scalar
+field (none given, or =simulate_cov = TRUE=) takes the time reference of the
+vector fields.
+
+*What a role touches.* A role is a =conf= entry of field names resolved in
+=.roles()= (validation and the "Available:" message come from =pick()=), with
+its default in =default_conf()= / =check_conf()=, its parameter array sized
+from the role in =default_par()=, =default_map()=, =.sim_par_dims()= and
+=.check_knots_dims()=, its fields in =.fields_in_use()= (a field used only
+elsewhere leaves the time grid and the CTMC lattice unaware of its slices), its
+slices in the CTMC generator key (=.ctmc_slice_key()=), and a line in =summarise_fit()= (=role_line()=) and
+=.summarise_fields()=.
+
+* Preference smooths
+
+Code: =conf$smooth_method= (="rtmb"=, ="natural"=, ="poly"=), =.poly_fun()=,
+=.natural_spline_fun()=, =.make_pref_funcs()= in =R/utility.R=
+
+A preference smooth is a function \(s_\theta\) of a covariate value \(z\),
+built from fixed knots \(\zeta_1 < \dots < \zeta_{n_k}\) and estimated knot
+values \(\theta\) (=alpha= for taxis, =beta= for diffusion). The parameters
+*are* the function values at the knots, \(s_\theta(\zeta_j) = \theta_j\), so
+=par=, =map= and the plots need no translation into basis coefficients, and
+fixing a knot with =map= fixes the curve there. The first taxis knot of each
+field and season is mapped to 0 (=.make_alpha_map()=), since a constant does
+not change \(\nabla h\).
+
+="rtmb"= (default) and ="natural"= are the same natural cubic spline -- exact at
+the knots, \(C^2\), *linear* extrapolation beyond the outer knots -- evaluated
+by =RTMB::splinefun= resp. a truncated-power basis; cost of the former is flat
+in the number of knots. ="poly"= is the global degree-\((n_k-1)\) interpolant,
+kept for reproducibility (oscillation, unbounded tails).
+
+Some cases bypass the method entirely. A single knot is a constant,
+\(s \equiv \theta_1\) -- the default for diffusion (=n_knots_dif = 1=), and the
+reason the covariate is often not read at all on that path: the returned
+closure never forces its argument, so R's lazy evaluation skips the
+interpolation. Repeated knots (all \(\zeta_j\) equal, which a constant
+covariate produces because the default knots are quantiles of it;
+=setup_data()= warns) return =NULL=, and the callers treat that as "this
+covariate does not enter". =.poly_fun(adv = TRUE)= (linear through the origin)
+has no caller: the transport coefficients enter =.make_transport()= directly.
+
+** Default knot placement
+
+Code: =setup_data(knots_from, n_knots_tax, n_knots_dif)=, =.default_knots()=,
+=.wquantile()=, =.tag_weights()=, =.cov_at_tags()= / =cov_at_tags()=,
+=.cov_slice()= (=R/data.R=); =get_pretty_probs()= (=R/utility.R=)
+
+Default knots are quantiles (=get_pretty_probs()=) of the covariate values *at
+the tag observations* (=knots_from = "tags"=, the default), not of the whole
+field. The field includes large regions no tag visits, so field knots put most
+of the smooth where the likelihood has no information: the curve extrapolates
+over the visited band and is unstable between subsets. =knots_from = "fields"=
+uses the field quantiles. =dat$knots_from= records the source (="tags"=,
+="fields"= or ="user"=) per role.
+
+- The values come from =.cov_at_tags()=, the same bilinear =interpol2Dfun= on
+  the same slice as the likelihood; the NA pruning in =setup_data()= uses it
+  too, so the knots are computed *after* pruning and never see a dropped
+  position. Rows before the first slice (slice 0) are =NA= and ignored.
+- For a climatology (=setup_data(seasonal_fields = TRUE)=, stored as
+  =dat$seasonal_cov=) the slice is read at the wrapped time, via =.cov_slice()=,
+  which =default_par()= uses as well. This is why the flag is data and not
+  =conf=: =setup_data()= needs it before any =conf= exists, and reading a tag
+  beyond the last layer from that layer would set the knots from the wrong
+  season.
+- Each tag weighs one in total (=.tag_weights()=), candidates of an ambiguous
+  recapture share their event's share by =prob=. Unweighted, twenty
+  data-storage tracks of ~100 positions outweigh two hundred mark-recapture
+  tags.
+- =.wquantile()= equals =quantile(type = 7)= for equal weights and is invariant
+  to rescaling the weights (positions at mid cumulative weight). It is *not*
+  "repeat each value w times": weights 1,1,5 on 1,2,3 give a median of 2.33.
+- Without tags (the first =setup_data()= inside =sim_data()=/=sim_tags()=, the
+  plotting helpers), or for a covariate no observation lies in (with a
+  message), the field is used. Simulated data therefore keep field knots: the
+  rebuild after the tags are simulated passes the knots explicitly, because the
+  parameters were simulated on them.
+- The knots are data that =default_par()= sizes =alpha=/=beta= from; changing
+  them later needs new parameters (=.check_knots_dims()= in =R/fit.R=).
+- =dat$pred$cov= spans the whole field, so preference plots show the linear
+  extrapolation beyond the outer knots over most of the plotted range.
+
+** Why the derivative is the awkward part
+
+The likelihood needs \(s_\theta\) *and* \(s'_\theta\). The taxis drift is
+\(\kappa\,\nabla h\), and the covariate enters through an interpolated field
+\(z(\mathbf{x})\), so by the chain rule
+\[ \nabla s_\theta(z(\mathbf{x})) = s'_\theta\big(z(\mathbf{x})\big)\,\nabla z(\mathbf{x}), \]
+with \(\nabla z\) read from pre-differenced fields (=.dxfield=/=.dyfield=,
+=R/habi.R=) and \(s'_\theta\) evaluated *at an AD-typed argument*: in the KF the
+covariate is read at the predicted mean, itself a function of the parameters,
+and through the =RTMB::interpol2Dfun= atomic. Both arguments of \(s'\) -- the
+evaluation point and the knot values \(\theta\) -- are therefore live on the
+tape, and the smooth has to compose cleanly with another atomic.
+
+=RTMB::splinefun= provides no analytic derivative. Its =S(x, deriv = 1)= builds
+a *nested* tape of the spline inside the currently active one and differentiates
+that:
+#+BEGIN_SRC R
+S <- MakeTape(S, numeric(length(x)))        # nested tape, shape set by length(x)
+S <- MakeTape(function(x) sum(S(x)), S$par())
+S <- S$jacfun(); S$simplify()
+#+END_SRC
+and it does so on *every* call. Since the likelihood evaluates the smooth once
+per tag and time step, that is thousands of nested tapes per taping.
+
+** Caching the derivative tape
+
+The nested tape's *shape* depends only on =length(x)=, never on the values, so
+it can be built once per smooth and replayed:
+#+BEGIN_SRC R
+D <- NULL
+df <- function(x) {
+  if (is.null(D) || length(D$par()) != length(x))
+    D <<- RTMB::MakeTape(function(z) S(z, deriv = 1L), numeric(length(x)))
+  as.vector(D(x))
+}
+#+END_SRC
+On a full =skjepo$sim= fit: 134 s naive, 22 s cached, 27 s for the hand-rolled
+="natural"=. RTMB's cost is flat in \(n_k\) where the truncated-power basis is
+\(O(n_k)\), so the gap widens with more knots; below roughly 12 knots ="natural"=
+is marginally the faster of the two.
+
+** Does caching freeze the parameters?
+
+The natural worry is that a tape built once bakes in the \(\theta\) it was built
+with, so that a later \(\theta\) would shift the spline but not its derivative.
+It does not.
+
+=RTMB::splinefun= first builds a spline object =ptr= holding the knots and the
+*AD* knot values, and =splineptr_eval(ptr, x)= is an atomic whose inputs are
+both \(\theta\) and \(x\). When =MakeTape= runs inside the already-active
+outer tape, only \(z\) becomes an independent of the nested tape -- hence the
+=length(D$par()) == length(x)= test above -- while \(\theta\) stays a *reference
+to the outer tape's nodes*, not a numeric copy. Replaying =D(x)= splices those
+\(\theta\) dependencies back into the outer tape.
+
+Checked directly, with the cached =D= and an evaluation point that itself
+depends on the parameters, at parameter vectors far from the taping point: the
+value reproduces =stats::splinefun= and the gradient agrees with finite
+differences to \(6\times 10^{-9}\). A full =skjepo$sim= fit gives the same nll
+and parameters to \(6\times 10^{-12}\) under all three methods.
+
+** Two invariants the cache depends on
+
+- *One tape per taping.* Replaying =D= under a *different* outer tape returns a
+  silently wrong number -- no error, no warning. A minimal case: a derivative
+  correct at 1.118571 under the tape it was built with returns 3.135714 when the
+  same closure is reused under a second =MakeADFun=. The smooths are therefore
+  rebuilt inside =nll()= on every taping (=.make_pref_funcs()=, called through
+  =.role_habi()=), and must never be hoisted into =dat=, a package-level memo,
+  or anything else that outlives a =MakeADFun()= / =obj$retape()=.
+- *The cache is keyed on =length(x)=.* The likelihood calls the smooth with
+  scalars (KF, one predicted position) and with vectors (CTMC, all cell centres),
+  so the tape is rebuilt when the length changes rather than replayed at the
+  wrong size.
+
+Off the tape -- plotting, simulation -- neither applies: =RTMB::splinefun= falls
+back to =stats::splinefun=, and taping would build one tape the size of the whole
+covariate field. Two traps there, both guarded in =.poly_fun()=: a replayed tape
+returns a \(1 \times n\) *matrix* rather than a vector, and the =stats= fallback
+*errors* on =NA=/=NaN= in its =deriv > 0= branch, while =interpol2Dfun= returns
+=NaN= off the field and =sim_tags()= relies on those gaps coming back as missing.
+Numeric input is therefore evaluated at the finite points only.
+
+Regression tests for all of this: =tests/testthat/test-smooth.R=.
+
+** Why ="natural"= is written out by hand
+
+="natural"= evaluates the identical spline without any nested tape, which makes
+it the independent reference for ="rtmb"= (finite differences of a single tape
+cannot detect a frozen tape, since value and gradient would be wrong together).
+
+Writing it required avoiding the obvious piecewise form: RTMB forbids
+comparisons on AD types (\(x < \zeta_i\) raises "Comparison is generally unsafe
+for AD types"), so the evaluation point cannot be used to select a piece. The
+construction is a single branch-free formula in the truncated-power basis,
+\[ s(x) = a + b x + \sum_{i=1}^{n_k} c_i \operatorname{pos}(x - \zeta_i)^3,
+   \qquad \operatorname{pos}(z) = \tfrac{1}{2}\big(z + |z|\big), \]
+where \(\operatorname{pos}\) uses \(|\cdot|\) rather than a comparison, plus the
+two natural end conditions \(\sum_i c_i = 0\) and \(\sum_i c_i \zeta_i = 0\),
+which kill the cubic and quadratic terms beyond the last knot and give the
+linear tails. The coefficients solve a fixed \((n_k+2)\) numeric system with an
+AD right-hand side via =RTMB::solve=, so \(\theta\) enters linearly and the tape
+shape is independent of the parameters. Written out, the system is
+\[ a + b\,\zeta_j + \sum_i c_i (\zeta_j - \zeta_i)_+^3 = \theta_j \quad (j = 1,\dots,n_k),
+   \qquad \sum_i c_i = 0, \qquad \sum_i c_i \zeta_i = 0, \]
+solved once per smooth for \((a, b, c_1, \dots, c_{n_k})\). Two knots are handled
+separately -- a natural spline through two points degenerates to the straight
+line through them, and the system above would be singular.
+
+** Smooth seasonal basis
+
+Code: =conf$season_basis=, =.season_weights()= / =.season_weight_matrix()=
+(=R/utility.R=), =.check_season_basis()= (=R/conf.R=), =.make_habi()= /
+=.make_habi_const()= (=R/habi.R=), =plot_pref_season()= (=R/plotting.R=)
+
+*What it is.* With =n_seasons= > 1 the coefficients =alpha[, i, m]= (and
+=beta=) carry one set per season. ="block"= (default) uses set \(m\) on
+\([b_m, b_{m+1})\), so the drift jumps at every season start. ="linear"= and
+="cubic"= use all of them with time weights,
+\[ h_i(z, t) = \sum_m C_m(t)\, s_{i,m}(z), \]
+where \(s_{i,m}\) is the usual preference smooth through =alpha[, i, m]=
+and \(C_m\) are cyclic hat functions (="linear"=) or cyclic cubic B-splines
+(="cubic"=) centred at the season mids \((m - \tfrac12)\,P/n\). Both are
+partitions of unity, so equal coefficients in all seasons give exactly the
+non-seasonal model (=test-seasons.R=). Block is the indicator basis.
+
+*Why this is the tensor product.* The preference smooth interpolates its knot
+values and is linear in them, so \(\sum_m C_m(t) s_{i,m}(z)\) is the smooth
+through the time-varying knot values \(\sum_m C_m(t)\,\alpha_{\cdot i m}\):
+a tensor product of the covariate spline and a cyclic time spline. Mixing the
+outputs instead of building a smooth per time keeps the per-season smooths and
+their cached derivative tapes unchanged (one per season, built inside =nll()=);
+a step evaluates 2 (linear) or 4 (cubic) of them instead of 1. The spatial
+gradient is \(\sum_m C_m\, s'_{i,m}(z)\,\nabla z\); no time derivative is
+needed. =t= is data, so the weights are plain numbers on the tape.
+
+*Meaning of the coefficients.* Linear: =alpha[, i, m]= is the curve at the mid
+of season \(m\) (interpolating). Cubic: not interpolating; at a mid the curve
+is \((\alpha_{m-1} + 4\alpha_m + \alpha_{m+1})/6\). =plot_pref_func()=
+labels the per-season curves by their centres; =plot_pref_season()= draws the
+actual surface.
+
+*Seasonal constant diffusion.* =.make_habi_const()= mixes =beta[1, 1, m]=
+with the same weights, i.e. \(\log D\) is interpolated.
+
+*Constraints* (=.check_season_basis()=, also called by =admove()=, which does
+not call =check_conf()=): equal seasons from =conf$n_seasons= (manual
+breakpoints are rejected), at least 2 seasons (linear) or 4 (cubic; fewer and
+the wrapped support misses a term, so the weights no longer sum to 1), and the
+KF. The KF time grid cuts at season starts (harmless), and Heun evaluates the
+drift at both step ends, so the drift varying within a step is integrated to
+second order.
+
+*Why not the CTMC.* The generator cache is keyed on =slice()=, the season and
+field indices (see "Caching the CTMC generator"). A smooth basis changes the
+generator continuously, so the key would never repeat and the exponential
+would no longer be exact within a slice. The CTMC simulator
+(=sim_engine = "ctmc"=) is rejected for the same reason.
+
+* Boundaries
+
+** Bounding-box clamp
+
+Code: =conf$kf_boundary= (="clamp"= default, ="none"=), =clamp_xy()= in =nll()=,
+=.clamp_ad()= (=R/utility.R=), =.boundary_tags()= / =.boundary_ids()= (=R/fit.R=)
+
+The field interpolants are defined between the outermost cell centres only and
+return =NaN= outside, so one predicted mean leaving the rectangle turns the
+whole likelihood =NaN=. With =kf_boundary = "clamp"= every mean is mapped into
+the field rectangle \([l, u]\) before it is used, by
+\[ C(v) = l + p(v - l) - p(v - u), \qquad p(z) = \tfrac{1}{2}\,(z + |z|) , \]
+applied per coordinate. The rectangle is the intersection of the ranges of all
+fields in use (covariates in a role, the flow fields of the transport), shrunk by \(\varepsilon = 10^{-3}\) of the
+smallest field cell. The shrink is needed: the interpolant is also =NaN= within
+\(\sim 10^{-4}\) cells of an =NA= cell centre, and a mean clamped in *both*
+coordinates lands exactly on the centre of a corner cell, which on a real
+covariate is usually land.
+
+\(C\) is the identity with derivative 1 inside \([l,u]\) and constant with
+derivative 0 outside. It is written with \(|\cdot|\) rather than =pmin/pmax=
+because RTMB allows no comparisons on AD values.
+
+Three points are clamped in each step: the mean at the start (an update can put
+it in the outer half of a boundary cell), the Euler end point
+\(\tilde{\mathbf{m}}\) of the Heun step, and the predicted mean
+\(\mathbf{m}'\). The excess of the predicted means is reported per tag \(i\)
+(=boundary_excess=),
+\[ e_i = \sum_t \big\| \mathbf{m}'_t - C(\mathbf{m}'_t) \big\|_1 , \]
+and =admove()= stores the tags with \(e_i > 10^{-8}\) in =fit$boundary_tags=
+and warns about them. With ="none"= nothing is clamped and the excess stays 0.
+
+*Scope.* The clamp covers the *extent* of the fields only. A gap inside it
+(land, cloud) is =NaN= too, and a mean that reaches one stays =NaN= whatever
+=kf_boundary= is; that case is what the next section is for.
+
+The order in =nll()= settles it. The taxis term =moveT= is formed at the
+start mean *before* =clamp_xy()= is applied to =pred_xy=, so a =NaN= gradient
+is already in the predicted mean when the clamp runs, and
+\(C(\mathrm{NaN}) = \mathrm{NaN}\). =boundary_excess= is then =NaN= rather
+than positive, and =.boundary_ids()= (which keeps finite values only) reports
+nothing. =.dxfield()= leaves the gradient =NA= at =NA= cells on purpose:
+filling it with zero would make a mean over a gap finite with no taxis, i.e.
+claim a flat field where the field is unknown, and would hide the gap.
+
+Tested in =tests/testthat/test-kf-boundary.R=: the clamp keeps the likelihood
+finite when tracks leave a field without gaps, and does not change it while
+they stay inside; with an interior hole the objective is =NaN= under *both*
+settings, while the same field without the hole gives a finite objective with
+the clamp.
+
+** Filling covariate gaps
+
+Code: =fill_cov()= (=R/covariates.R=), =setup_data(fill_na)=,
+=.fill_cov_for_grid()= (=R/data.R=)
+
+=fill_cov()= fills =NA= cells ring by ring. Ring \(k\) is every =NA= cell with
+a non-=NA= cell among its 8 neighbours after ring \(k-1\). Each cell of the ring
+gets the Gaussian-weighted mean of the non-=NA= cells in a square window of
+half-width \(\max(1, \lceil 2\,\mathrm{sd} \rceil)\) cells, earlier rings
+included. The weights use =sd= in x-cell units, with y distances scaled by the
+cell aspect ratio from the dimnames. =n_rings= (default 1) sets the reach, =sd=
+(default 1) only the smoothing. Each time slice is filled separately.
+
+What one ring buys:
+- CTMC: =setup_data()= drops a grid cell whose centre interpolates to =NaN=.
+  With the ring filled, cells centred in the first land ring are kept: the
+  coastal half-water cells. The CTMC needs nothing more, because masked cells
+  carry no rates and its boundary is exact.
+- KF: the bilinear interpolant (=interpol2Dfun=, =R = 1=) and the =.dxfield()=
+  gradient are finite up to about one cell inland. A predicted mean further in
+  is still =NaN= (see "Bounding-box clamp" -> "Scope"); that needs more rings
+  (=fill_na = Inf= fills every reachable cell).
+
+Rings count *covariate* cells, but grid pruning happens at *grid* cell centres.
+With grid cells larger than covariate cells, a coastal grid cell's centre can
+lie several covariate cells inland: IOTC (500 km grid, 110 km temperature)
+loses 2 of 95 cells, and 12 tag entries with them, after one ring, and none
+after two. =fill_na = "grid"= (=.fill_cov_for_grid()=) fills one ring at a time
+until =.cov_na_cells()=, the pruning check itself, finds no cell, or nothing is
+left to fill (one ring without a grid). =check_tags()= drops the tags in pruned
+cells as "NA grid cell", so =setup_data()= first names them and the cause
+(=.message_tags_in_cells()=).
+
+Filled values are extrapolated from the water side, so they change the coastal
+gradients and hence the fit; the default =fill_na = 0= fills nothing.
+Field-based default knots (=knots_from = "fields"=) are taken from the
+unfilled input; tag-based knots (="tags"=) read the filled fields at the tags.
+The filled cells are marked in =attr(x, "filled")= (accumulated over repeated
+calls).
+
+** Grid cells at the covariate edge
+
+Code: =.cov_na_cells()=, =.snap_grid_to_cov()= (=R/data.R=),
+=.prune_grid_to_cov()= (=R/fit.R=), =.dxfield()= (=R/habi.R=);
+=tests/testthat/test-grid-cov-edge.R=
+
+A grid cell is kept only if everything the likelihood evaluates at its centre
+is finite. Otherwise the CTMC generator has =NaN= rates there, and
+=release_predictions()= / =expAv()= fail. Two cases need care:
+
+- *Round-off at the edge.* =interpol2Dfun()= returns =NaN= outside
+  =[xlim, ylim]=, also by 1e-13. The covariate coordinates are parsed back from
+  the dimnames (15 significant digits) while the grid centres are computed, so
+  a grid column that coincides with the first covariate node can come out
+  ~1e-13 outside. =.snap_grid_to_cov()= moves centres within 1e-6 node
+  spacings outside a covariate's range onto its edge; of two edges within the
+  tolerance, the inner one wins. It runs in =setup_data()=, in =fill_na =
+  "grid"= and in =.prune_grid_to_cov()= (prediction grids,
+  =.set_pred_target()=). =.cov_na_cells()= evaluates the unrounded
+  coordinates, as the likelihood does; rounding there keeps cells that are
+  =NaN= in the fit. (=.cov_at_tags()= rounds tag positions and ranges to 5
+  digits.)
+- *Gradient at a one-node-wide strip.* =interpol2Dfun()= skips =NA= nodes and
+  renormalises the weights, so the value is finite wherever one node within
+  reach is. =.dxfield()= gives a water node with land (or the field edge) on
+  both sides in x a gradient of 0 in that direction, so the gradient
+  interpolant is finite wherever the value is. =NA= nodes stay =NA=
+  (=test-kf-boundary.R= relies on it). On a grid aligned with the covariate
+  the cell's x-neighbours are pruned anyway, so the CTMC has no x-links there
+  and the 0 does not matter; in the KF it means no taxis across a strip that
+  has no gradient. The alternative, also checking the gradient in the pruning,
+  loses valid water cells and the tags in them, KF fits included.
+
+** Aggregating covariate fields
+
+Code: =aggregate_cov()=, =.aggregate_cov_one()=, =.cov_blocks()= (=R/covariates.R=)
+
+Why it exists: a covariate much finer than a tag's step makes the KF mean jump
+between covariate cells, so the likelihood is jagged in the taxis coefficients
+and =nlminb= "converges" on noise (IOTC: 70-340 km taxis steps on a 110 km
+grid). Dolphinfish (0.25° WOA SST) did not converge until block-averaged to 1°;
+IOTC block-averages 0.083° to 1°.
+
+- Block means ignore =NA= cells: sums and counts per block and time group.
+  With =min_frac = 0= (default) one water cell sets a coastal block, which moves
+  the coast out by up to a block and acts like a fill. =min_frac= counts
+  against the cells and slices the block *has*, so edge blocks are not
+  penalised for lying partly outside the field.
+- =cellsize= anchors blocks at its multiples (=floor(x / cellsize)=), so blocks
+  do not depend on where the field starts and two fields aggregated separately
+  share cell edges. =factor= anchors at the first cell. Either way the new
+  centres form a regular lattice, also for partial edge blocks, because
+  =interpol2Dfun= assumes regular spacing from the axis ranges.
+- A centre exactly on a block edge goes to the upper block; a =1e-9= tolerance
+  in the =floor()= absorbs round-off such as =0.3 / 0.1=.
+- Time blocks are consecutive slices from the first, labelled by the first
+  slice's start, consistent with =t2index()= labelling slices by their start.
+  They are not anchored at the period, so for a climatology choose a
+  =time_factor= that divides the number of layers.
+- No area weighting in lon/lat: within a 1-2° block the cos(latitude) spread is
+  negligible.
+- =attr(x, "filled")= is dropped: it marks cells of the old lattice.
+
+** KF preference bias at coasts and domain edges
+
+Code: =conf$engine = "kf"= with =fill_na = Inf= and the clamp. Paper: main
+text Example 1 (Section 3.2), SI E.3.
+
+The KF does not represent coastlines or domain edges, and this biases the
+*preference* (taxis mean), not \(D\), when tags move near land or the edge of
+the domain. At a coast or a reflecting edge the animals accumulate and their
+distribution is narrower than the Gaussian of the KF, which extends beyond it.
+
+Measured on the North Sea data-storage tags of Example 1: 60 dtags, 10 per site
+at six sites, three of them next to the coast; true \(\alpha\) = 0.8 at 9 °C
+and -1 at 13 °C, \(D = 600\); simulated and fitted with the KF as in SI E.3
+(=min_dt = 1/32=). Mean estimates over the replicates:
+
+| variant                                            |  n | alpha9 | alpha13 | z (mean)    |   D |
+|----------------------------------------------------+----+--------+---------+-------------+-----|
+| Example 1 fields and sites                         | 12 |   0.19 |   -1.70 | -2.3 / -2.2 | 605 |
+| releases moved >= 140 km from land                 |  8 |   0.56 |   -1.30 | -0.9 / -0.8 | 582 |
+| land filled with sea, same domain                  |  8 |   0.37 |   -1.40 | -1.7 / -1.2 | 598 |
+| no land, domain + 600 km each side (edges >470 km) |  8 |   0.64 |   -1.18 | -0.6 / -0.5 | 607 |
+
+In the first setting the KF estimates a preference for colder water, about two
+SE too low at both knots. Moving the coastal release sites offshore removes
+most of the bias. Removing the land alone does not, because the tags then reach
+the outer edges of the domain, which the KF does not represent either. Only
+with no boundary in reach is the remaining bias not significant (p = 0.07,
+0.10).
+
+The =northsea= data set's own KF estimates (0.63, -1.03) are a favourable draw
+(z = 1.9 and 3.0 against the replicates). Do not take that fit as evidence that
+the KF is unbiased there.
+
+Ruled out as causes: the true parameters, the data setup (with or without the
+ctags in =dat=), and joint simulation with 3600 ctags. The CTMC, which has
+exact no-flux boundaries, estimates the preference close to the truth for set B
+of SI E.3 (one fit, not replicated: about 11 GB per fit).
+
+* Predicted vs observed positions
+
+Code: =tag_predictions()= (=R/tag_pred.R=), =plot_tag_resid()= (=R/plotting.R=)
+
+Standardised residuals come from the predictions the likelihood itself
+evaluates, reported by =nll()= rather than recomputed:
+\(z^x = (o^x - m^{-,x})/\sqrt{F^x}\), and likewise in \(y\), with \(F\) the
+predictive variance. Two modes: ="osa"= (default; each observation predicted
+from the previous one) and ="forecast"= (all updates switched off, i.e. a
+genuine forecast from release over the whole time at liberty; needs a second
+model build, =.forecast_report()=). =plot_tag_resid()= shows the residuals
+against the prediction horizon, which is where boundary problems show up as a
+trend.
+
+The residual map of =plot_tag_resid()= is drawn at the predicted mean by default
+(=map_at = "pred"=; also ="from"=, ="obs"=), not at the observed position. With
+\(o = m^- + e\) the residual \(e\) is correlated with \(o\) for any model,
+correct or not, so a map at the observed positions always shows positive x
+residuals in the east and positive y residuals in the north. On the IOTC CTMC
+fits all 15 scenarios showed that split, with cor(z_x, x_obs) = 0.33 but
+cor(z_x, x_from) = -0.05. The informative signal is the correlation with the
+*predicted* position (-0.22 there: predictions overshoot where they are far
+from release).
+
+=nll()= reports them as five flat vectors (=pred_x=, =pred_y=, =pred_var_x=,
+=pred_var_y=, =pred_set=), one entry per row of the tag data in the order
+=split()= produces, offset by the cumulative row counts. They hold the mean and
+variance each observation is scored against, *before* its update and
+*including* observation error, so =tag_predictions()= only has to reshape them.
+=pred_set= marks which rows were filled. It is plain numeric rather than AD
+because only non-AD code writes it, and it is needed because rows that are not
+scored (release rows, =use = 0=, unlocated rows) and skipped tags leave holes.
+KF only: the CTMC branch carries a distribution over cells and has no mean to
+report; =tag_predictions()= derives the same columns from that distribution
+instead (see "Tag location distributions and release predictions").
+
+* Convergence checks
+
+Code: =.convergence_checks()=, =.convergence_verdict()=, =admove(grad_tol)=,
+=admove(newton_steps)= / =.newton_steps()=, =admove(fd_check)= /
+=.fd_gradient()=, =.bounds_from_map()= / =.at_bound()=, =summarise_fit()=,
+=fit$convergence=, =fit$newton= (=R/fit.R=, =R/utility.R=);
+=tests/testthat/test-convergence.R=
+
+A fit passes only if every check passes:
+- =optimizer=: =opt$convergence == 0=;
+- =objective=: finite objective;
+- =gradient=: \(\max|g| <\) =grad_tol= (absolute, default =1e-3=);
+- =bounds=: no estimate on a finite bound;
+- =smooth=: AD gradient = central finite differences at the estimates;
+- =hessian=: =sdrep$pdHess=;
+- =se=: all fixed-effect SEs finite (from =sdrep$cov.fixed=).
+
+=hessian= and =se= are =NA= ("not checked") without an sdreport, =smooth= with
+=fd_check = FALSE=. A failed check gives "fail"; otherwise any =NA= gives
+"partial", never "pass". =admove()= warns on a failed check;
+=add_sdreport()= recomputes =fit$convergence=.
+
+Every failure reported by the optimizer fails, including "false convergence
+(8)" with a small gradient. The gradient threshold is a plain number, not
+relative to the objective.
+
+*Why the gradient check.* nlminb can report "relative convergence (4)" at a
+point far from stationary, where =sdreport()= still returns a positive-definite
+Hessian and spuriously small SEs, so the optimizer status alone is not enough.
+pdHess and finite SEs are separate checks because an indefinite Hessian can
+give finite but meaningless SEs.
+
+*Finite-difference check.* All other checks read AD derivatives at the
+estimate, which on a jagged objective describe one narrow dip. Example: the
+dolphinfish KF with ctags and currents passed every other check (max|g|
+2.5e-4, pdHess) with SDs of 7e-4, while central FD (h = 1e-6) gave -1.9 / 3.5 /
+-4.2, and fn was 3-4.6 units lower within 0.05 of the estimate. The check costs
+\(2p\) fn evaluations and fails when \(|g_{AD} - g_{FD}| > 0.01 |g_{FD}| +
+0.01\) in any component. Round-off in the FD is \(\sim 10^{-16}|f|/h\), so
+\(10^{-4}\) at nll \(10^6\): no false alarms from large objectives.
+Invariant: =fn()= moves =obj$env$last.par.best= to any lower point it
+evaluates, so =.fd_gradient()= puts it back on =opt$par= (=on.exit=), as
+=.newton_steps()= does; otherwise sdreport and the predictions would use a
+point \(10^{-6}\) off.
+
+*Newton steps.* The gradient grows with the number of observations (EPO
+skipjack fits stop at \(\max|g| \approx 0.01\)--\(0.09\) with nll \(\approx
+11\,000\)). nlminb stops when the predicted decrease falls below =rel.tol=
+\(\times |f|\): on the skjepo example (nll 26 714, 4 parameters) that is
+\(2.7\times10^{-6}\), reached with \(\max|g| = 0.037\). A tighter =rel_tol=
+does not help there: nlminb ends with "singular convergence (7)" at the same
+point, and a restart only gets to 0.006. One Newton step with the exact
+gradient and =obj$he()= gives \(7\times10^{-6}\) (the estimates move by
+\(\sim10^{-5}\), under \(10^{-3}\) SE; the nll by \(2\times10^{-7}\)). So
+=admove(newton_steps = 1)= by default, before the checks.
+
+Invariants of =.newton_steps()=:
+- A step is kept only if the Hessian is positive definite (=chol=), the step
+  stays within =lower=/=upper=, \(\max|g|\) decreases, and the objective does
+  not rise by more than =rel_tol= relative. The last is a tolerance, not a
+  strict decrease, because at the optimum the change is round-off.
+- It must leave =obj$env$last.par.best= on =opt$par=, also when a step is
+  rejected: =fn()= moves =last.par.best= to any lower value it evaluates, and
+  =sdreport()=, the predictions and the reports all read =last.par.best=, not
+  =opt$par=.
+- =opt$message= / =opt$convergence= stay nlminb's, so the "optimizer" check is
+  unaffected; a Newton step only changes =opt$par=, =opt$objective= and the
+  gradient check. The steps taken are in =fit$newton=.
+- No steps with random effects. The Hessian is =obj$he()=, or
+  =stats::optimHess()= with =ad_hessian = FALSE=.
+- Cost: one Hessian per step, the same one =add_sdreport(ad_hessian = TRUE)=
+  computes again at (almost) the same point (~5 s of 0.2 min on skjepo).
+
+Not part of the verdict: the =boundary_tags= NOTE in =summarise_fit()=.
+
+*Bounds.* =.bounds_from_map()= gives one bound per element of =obj$par=, in its
+order: parameters in list order, one per map level in level order, unmapped
+parameters element by element. A level shared by several elements (a shared
+=logSdO= or =gamma=) takes the tightest bound. One bound per array element
+would give more bounds than parameters: =nlminb()= recycles them with
+=rep_len()=, so every bound after the first shared parameter would fall on the
+wrong parameter. =.at_bound()= returns NULL (not checked) for bounds that do
+not line up with =opt$par=; =admove()= does not produce any.
+
+* Time steps
+
+Code: =conf$min_dt=, =.resolve_min_dt()=, =.time_grid()=, =.ctmc_grid()=,
+=.kf_step_check()= in =R/step.R=; =.kf_step()= in =R/kf.R=; the KF loops and
+=kf_step_err= in =nll()=;
+=.ctmc_breaks()=, =.ctmc_tag_pass()=, =.ctmc_lattice()= in =R/ctmc.R=;
+=release_predictions()=; =.sim_one_tag()= / =sim_tags()=;
+=tests/testthat/test-step.R=
+
+*The grid.* Every track (KF tag, KF release group, CTMC tag, CTMC release
+event, release prediction, simulated interval between recorded positions) is
+stepped on =.time_grid()=. Cut points are the observation times and the slice
+boundaries of all time-varying inputs in use (=.ctmc_breaks()=: covariates,
+flow fields, seasons, repeated over the period for seasonal
+fields). Each segment is split into =ceiling(length / min_dt)= equal steps. No
+step spans two slices, so a step evaluated in the slice of its start is
+evaluated in the slice of the whole step. A step that spanned a slice boundary
+would use the field of its start for the whole step, a first-order error
+whatever the integrator. Fields are labelled by their start time
+(=t2index()=).
+
+*KF.* Heun (trapezoid) step, as in SI B: drift and \(D\) at the start mean
+\(\mathbf{m}\) and at the Euler end point \(\tilde{\mathbf{m}}\) (clamped),
+both in the slice of the start, averaged; the variance adds
+\(\delta t\,[D(\mathbf{m}) + D(\tilde{\mathbf{m}})]\). Second order
+(=test-step.R= checks an error ratio of ~1/4 per halving). =kf_step_err= is the
+Euler-Heun gap of the mean accumulated since the last update, squared and
+divided by the predictive variance \(F\) at each observation (max per tag;
+squared so the reverse sweep never meets sqrt'(0) on a zero drift).
+=admove()= stores its square root in =fit$kf_step$ratio= and warns above
+=.kf_step_tol= = 0.5, suggesting a step scaled by the ratio. The gap estimates
+Euler's error, so it overstates Heun's: conservative. Without drift there is no
+Heun step and no step error. Every KF loop of =nll()= steps with
+=.kf_step()= (=R/kf.R=).
+
+*CTMC.* The exponential is exact within a slice, so by default there are no
+sub-steps (=min_dt= = Inf): one =expAv= per segment. A number adds steps (cost
+only). =ctmc_nmax= caps terms *per step*, so with whole-segment steps a small
+cap binds much harder (=test-ctmc-nmax.R= pins =min_dt = 0.1=).
+=ctmc_groups = "off"= uses a per-tag lattice instead (=.build_time_breaks()=
+fill_gaps, step =min(min_dt or 0.1, median gap)=, =eps = 0.1=), whose numbers =test-ctmc-events.R= pins.
+
+*Simulator.* Positions are recorded every =dt_tags=. In between, the KF-type
+simulator integrates on the same grid with the KF step (=.resolve_min_dt()=
+with the KF rules): Heun drift, Euler-Maruyama noise with \(D\) at the start of
+the step. That is the Itô process of the likelihood; a stochastic Heun step
+would converge to the Stratonovich one. The CTMC simulator takes one exact
+transition per segment.
+
+*Default =min_dt=* (=NULL= or ="auto"=). A number in =conf$min_dt= wins, then
+one in =dat$min_dt=. Otherwise: CTMC Inf; KF without drift Inf (the mean does
+not move and the variance accumulates exactly); KF 1/8 of the shortest field
+slice; with static fields \(h^2/(8 D_0)\) (\(h\) the smallest grid cell side,
+\(D_0\) as =default_par()=: the time over which a typical displacement spreads
+over half a cell); nothing to go by: 0.1.
+
+*Why aligned Heun.* Measured on =skjepo$sim= (KF, nll at fixed parameters,
+limit 8122.10): 8121.92 at a step of 0.4, 8122.07 at 0.2, 8122.09 at 0.1
+(second order). The error sits in the 20 archival tags: fixes every 0.5 month
+with sdO ~24 km against 750 km cells, so the relevant scale is the predictive
+SD, not the cell (a cells-per-step check reports a harmless 0.19 there).
+Mark-recapture tags need sub-steps within a slice (no sub-steps: +24 nll),
+archival tags hardly (their fixes cut the gaps). CTMC (smaller skjepo sim): nll
+identical to 1e-11 from =min_dt= 0.1 to Inf, build 61 s -> 22 s (3053 -> 803
+steps).
+
+*Calibration of the default and the threshold* (nll error against a step 8x
+finer, and the largest step-check ratio over tags):
+
+| case       | step            | nll error | max ratio |
+|------------+-----------------+-----------+-----------|
+| small sim  | default x 2     |      0.18 |      0.39 |
+| small sim  | default         |     0.055 |      0.18 |
+| skjepo$sim | default x 2     |      0.61 |      0.53 |
+| skjepo$sim | default (0.375) |     0.073 |      0.27 |
+| harrier    | default x 2     |      0.96 |      0.76 |
+| harrier    | default (0.125) |      0.30 |      0.35 |
+
+So the default stays within ~0.3 nll units and does not warn; doubling it
+reaches 0.5-1 unit and a ratio of 0.5-0.8, where the warning starts.
+
+* KF release groups
+
+Code: =conf$kf_groups= (="auto"= default, ="off"=), =.kf_partition()=,
+=.kf_obs_var()= in =R/kf.R=; the group loop after the per-tag loop in =nll()=
+(=R/nll.R=); =kf_ngroup= / =kf_ngrouped= (reported);
+=tests/testthat/test-kf-groups.R=
+
+Without updates (=do_update= FALSE, the default for ctags) the KF forecast of a
+tag depends only on its release position and time, so the members of a release
+batch would compute the same mean/variance path once each. The group pass runs
+one path on the union of the members' times and scores each member's rows
+against it. North Sea data (=northsea=, 600 ctags in 6 batches of 100), KF at
+the true parameters: tape built in 11 s instead of 159 s with =kf_groups =
+"off"=, fn + gr 0.03 s instead of 0.69 s, with nll, gradient, per-tag loglik
+and predictions identical (the recapture times are on the 0.25-month recording
+grid, so both grids have the same points).
+
+Invariants:
+- Groupable = the CTMC rule (=.ctmc_groupable()=: never updated, tag type in
+  =.ctmc_group_types()= (default ="c"=), located and used release row, at least
+  two distinct times), keyed on the *exact* release position and time (the
+  CTMC keys on the release cell). With =set_release_events()= the event keys
+  are used, and every member starts from the first member's release position,
+  as the CTMC starts from its cell. Groups of one go to the per-tag loop.
+- Both loops step with =.kf_step()= (=R/kf.R=), so the prediction step cannot
+  differ between them. =.kf_obs_var()= is shared, so a row's predictive variance cannot differ
+  between the loops; the density and the =pred_*= bookkeeping are written out
+  in both. =test-kf-groups.R= compares the two passes.
+- Unlike the CTMC, the KF is not exact within a slice: the group grid has more
+  cut points (all members' times), so grouped and per-tag likelihoods differ
+  by the time-step error. Exact without drift; with drift the difference
+  shrinks with =min_dt= (tested). Not a reference/approximation pair: both are
+  the same model on slightly different grids.
+- Per-member outputs: =pred_x/y/var= at the member's rows, =kf_step_err= max
+  over its rows, =boundary_excess= the path's excess up to its last row.
+  Ambiguous final positions stay per-member mixtures (=amb_lw= per member).
+
+* CTMC only
+
+** Generator drift scheme
+
+Code: =conf$drift_scheme= (="sg"= default, ="upwind"=, ="central"=);
+=fill_inst_mat()=, =fill_sg_mat()=, =.sg_bernoulli()=, =.next_dist()=,
+=calc_mstar()= in =R/utility.R=; =.ctmc_generator()= in =R/ctmc.R=
+
+Paper notation: the generator is \(\mathbf{G}\) in the methods paper and \(Q\)
+here; \(M = Q\,\Delta t\).
+
+The three schemes give the rate from a cell to a neighbour at distance \(h\),
+with \(v\) the drift component towards it and \(D\) the diffusion of the source
+cell:
+- ="upwind"=: \(D/h^2 + \mathrm{pos}(v)/h\), first-order upstream. Every
+  off-diagonal rate is \(\ge 0\), so the generator is always valid. Costs:
+  numerical diffusion of about \(|v| h / 2\), and the kink of the next
+  section. Taxis and transport (with the constant drift) are upwinded
+  separately (=Zstar=, =Astar=).
+- ="central"=: \(D/h^2 + v/(2h)\). No numerical diffusion and an nll smooth in
+  alpha, but the rate against the drift is negative once grid-Péclet
+  \(|\mathrm{Pe}| > 2\): an invalid generator. =calc_mstar()= (run by
+  =add_predictions()=) warns when that happens at the estimates, and =admove()=
+  prints a message when ="central"= is used. Only for grids fine relative to
+  the drift.
+- ="sg"= (Scharfetter-Gummel, the default): drift and diffusion of a link in
+  one rate, \(\frac{D}{h^2} B(-\mathrm{Pe})\), with \(\mathrm{Pe} = v h / D\)
+  and \(B(x) = x / (e^x - 1)\), from the total drift. Always \(\ge 0\) and
+  smooth in \(v\): central at small Pe, upwind at large Pe.
+
+A =conf= without =drift_scheme= is treated as upwind by =fill_inst_mat()=
+(anything but ="central"= is upwind there), so old objects refit unchanged.
+=default_conf()= sets ="sg"=, and the shipped datasets carry ="sg"=.
+
+*Why central is not the default.* On the grids the package and its analyses
+use, the drift is above Péclet 2 at the estimates. On the test fixture and on
+=skjepo= a central fit had a large share of negative off-diagonal rates at its
+estimates, and the likelihood produced NaNs (non-finite OSA residuals, NaNs in
+=tag_predictions()= / =release_predictions()=) wherever a negative rate drove
+a cell probability below zero.
+
+*SG is not free of numerical diffusion.* The two rates of a link sum to
+\(\frac{D}{h^2}\,\mathrm{Pe}\coth(\mathrm{Pe}/2)\), so the jump variance per
+unit time is
+\[ 2D\,\tfrac{\mathrm{Pe}}{2}\coth\tfrac{\mathrm{Pe}}{2} \approx 2D\left(1 + \tfrac{\mathrm{Pe}^2}{12}\right) \]
+against \(2D + |v| h = 2D(1 + |\mathrm{Pe}|/2)\) for upwind: second order in Pe
+instead of first, negligible for \(|\mathrm{Pe}| < 1\) (2 % at 0.5, 8 % at 1,
+31 % at 2), and like upwind it tends to \(|v| h\) (excess \(\approx |v| h / 2\)
+in D) once drift dominates. The mean is exact (net rate \(v/h\)); the variance
+only to \(O(\mathrm{Pe}^2)\). Same cost as upwind: no SG rate exceeds the
+upwind one, so the exit rates and the =expAv= term count do not grow. The rates
+are still exactly linear in \(\Delta t\), so the generator cache is unaffected.
+
+At large Pe SG is *not* upwind plus diffusion: upwind keeps \(D/h^2\) on both
+sides of every link, SG folds it into the flux and the rate against the drift
+vanishes exponentially. The two differ by \(O(1/\mathrm{Pe})\) relative in the
+downstream rate. Upwind's excess diffusion is about \((\mathrm{Pe}/2) D\), so on
+coarse grids (IOTC: median Pe 2.8 at the reference estimates, 500 km cells)
+upwind fits understate D and SG fits give a larger D. Compare fits only under
+one scheme.
+
+*How \(B\) is written.* Three numerical points decide it:
+- =x / expm1(x)= tapes correctly but is 0/0 at \(x = 0\), and the drift is
+  exactly 0 in every cell at the default start (alpha = gamma = 0).
+- It cannot be branched around: RTMB's =ifelse()= takes only a numeric
+  condition, so a branch on an AD value is fixed when the tape is built.
+- Against a strong drift the rate is \(|\mathrm{Pe}| e^{-|\mathrm{Pe}|}\),
+  tiny, so it must not come out of a difference of large numbers. Writing
+  \(B(-\mathrm{Pe})\) as an even part plus \(\mathrm{Pe}/2\) keeps the net
+  rate exact but computes \(|\mathrm{Pe}|/2 - |\mathrm{Pe}|/2\) against the
+  drift: for \(|\mathrm{Pe}| \gtrsim 30\) the rate is rounding noise, larger
+  than the true rate, and the nll and gradients are garbage (jumps of 100+
+  nll units under a 1e-5 step).
+
+=.sg_bernoulli()= therefore uses
+\[ B(x) = \frac{a}{1 - e^{-a}} \, e^{-(a + x)/2}, \qquad a = \sqrt{x^2 + \epsilon^2}, \]
+\(\epsilon = 10^{-6}\) (=.sg_eps=), exact for \(\epsilon = 0\): no division by
+zero, both exponents \(\le 0\) (no overflow), full relative accuracy for every
+\(x\), rates \(\ge 0\). The net rate is \(v/h\) up to rounding and
+\(O(\epsilon^2)\). =test-drift-sg.R= checks it to 1e-12 relative against
+=x / expm1(x)= for \(|x|\) up to 700, non-negativity and the exact net drift,
+the central / upwind limits, and AD = finite differences at zero drift.
+
+=calc_mstar()= has its own copy of the generator assembly (from the prediction
+fields, not the habi objects); it must build the same rates as
+=.ctmc_generator()=, which =test-drift-sg.R= checks for SG.
+
+Link lengths come from =.next_dist()=: the top/down links (y component of the
+drift) use =cellsize[2]=, left/right (x) use =cellsize[1]=, in the column order
+of =get_neighbours()=. =fill_inst_mat()=, =fill_sg_mat()= and the diffusion
+loop all take them from there (=test-grid-ranges.R= checks a non-square grid).
+
+
+** The upwind kink at alpha = 0
+
+Code: =fill_inst_mat()= in =R/utility.R=, =conf$drift_scheme = "upwind"=
+
+Applies only to ="upwind"=. ="sg"= and ="central"= have no \(|\cdot|\) in the
+rates, and the KF never calls =pos()=.
+
+Upwind splitting uses \(\mathrm{pos}(v) = \tfrac12(v + |v|)\), which has a
+kink at \(v = 0\). The taxis drift is \(v \propto \alpha\), so at
+\(\alpha = 0\), =default_par()='s starting value, every cell sits exactly on
+that kink.
+
+RTMB defines \(\mathrm{d}|x|/\mathrm{d}x = 1\) at \(x = 0\) (measured, not
+assumed), so \(\mathrm{pos}'(0) = 1\) while the two-sided slope is
+\(\tfrac12\). *The upwind taxis gradient is therefore exactly 2x the finite
+difference at \(\alpha = 0\)*, for every taxis coefficient. Measured ratios as
+\(\alpha\) leaves the kink: 2.00001, 1.99368, 1.00000, 1.00000 at
+\(\alpha\) = 0, 1e-6, 1e-4, 1e-2.
+
+Not a bug in the likelihood: =fn= is right, and the gradient is right
+everywhere except on the kink itself. Worth knowing because:
+- an upwind fit starts on the kink, so the first search direction is twice the
+  true one-sided slope;
+- an AD-vs-finite-difference check at the starting values reports a factor of
+  2. Run it at the estimates, or anywhere with \(\alpha \ne 0\);
+- the pinned upwind fixtures of =test-ctmc-events.R= sit on the kink.
+
+*A hump-shaped preference puts the kink at the optimum.* The optimiser leaves
+the kink on its first step only while no cell keeps a zero velocity. With a
+hump in \(h(z)\), the cells whose covariate sits near the optimum have
+\(v \approx 0\) at every alpha, and which edge has which sign moves with alpha.
+The likelihood is then piecewise smooth in alpha with kinks through the
+estimates, and =nlminb= stops on one: "false convergence (8)", max|g| ~
+0.5-2.4, a V-shaped line profile, and AD and finite-difference gradients that
+disagree away from alpha = 0 (both signs, no constant ratio). Seen in a
+simulation study (hump template 0 3 4 3 0, 15 x 15 grid). ="central"= converged on the same data (max|g| 4e-4, parabolic
+profile) but needs grid-Péclet < 2. ="sg"= is smooth and valid at any Péclet,
+which is why it is the default.
+
+** Uniformization for the CTMC
+
+Code: =conf$ctmc_method= (="expav"= default, ="expm"=); =.ctmc_step()= in
+=R/ctmc.R=
+
+The CTMC holds a distribution over cells, \(\pi_t\), and needs
+\(\pi_{t}^{\top} = \pi_{t-1}^{\top} e^{M}\) with \(M = Q\,\Delta t\) the
+generator times the step (mass balance \(M_{ii} = -\sum_{j \ne i} M_{ij}\)). Two
+routes:
+- ="expm"=: form the whole matrix \(e^{M}\) with =Matrix::expm= and multiply.
+  \(e^M\) is *dense* even when \(M\) is 5-banded, so it costs
+  \(O(n_c^3)\) work and \(O(n_c^2)\) memory every time step, on the AD tape.
+- ="expav"=: =RTMB::expAv= computes only the vector \(e^{M^\top}\pi\), by
+  summing a series of sparse matrix-vector products. Cost per term is
+  \(O(\text{nnz}) \approx 5 n_c\) and nothing is densified.
+
+*** Why the plain series fails
+
+The obvious series is \(e^{M}v = \sum_k M^k v/k!\). For a generator the diagonal
+is negative and the off-diagonals positive, so the terms *alternate in sign* and
+grow to roughly \(e^{\|M\|}\) before they decay, while the answer is a
+probability vector of size \(1\). With \(\|M\| \sim 100\) the intermediate terms
+reach \(\sim e^{100} \approx 10^{43}\) and have to cancel down to \(O(1)\): in
+double precision essentially every significant digit is lost. This is the
+classical "hump" problem, and it is why =expAv= without uniformization is
+unusable here.
+
+*** Uniformization
+
+Pick a rate \(\lambda \ge \max_i |M_{ii}|\) and split
+\[ M = -\lambda I + \lambda R, \qquad R = I + M/\lambda . \]
+\(R\) has non-negative entries (off-diagonals \(M_{ij}/\lambda \ge 0\);
+diagonal \(1 + M_{ii}/\lambda \ge 0\) by the choice of \(\lambda\)) and rows
+summing to 1, i.e. \(R\) is a *stochastic* matrix: a discrete-time jump chain
+with self-loops. Since \(-\lambda I\) commutes with everything,
+\[ e^{M} = e^{-\lambda I}e^{\lambda R} = e^{-\lambda}\sum_{k\ge 0}
+   \frac{\lambda^k}{k!}R^k
+   \quad\Longrightarrow\quad
+   e^{M}v = \sum_{k \ge 0} \underbrace{e^{-\lambda}\frac{\lambda^k}{k!}}_{\text{Poisson}(\lambda)\ \text{pmf}}\ R^k v . \]
+
+Probabilistically: run the jump chain \(R\) a \(\mathrm{Poisson}(\lambda)\)
+number of times. The process is *subordinated* to a Poisson clock ticking at
+the uniform rate \(\lambda\); at each tick the chain either moves (with
+probability \(|M_{ii}|/\lambda\), spread over the neighbours in proportion to
+the rates) or stays put. The self-loop is what lets a single uniform rate
+represent cells with different total exit rates.
+
+Two consequences, and they are the entire point:
+- *No cancellation.* Every weight is positive and every \(R^k v\) is again a
+  probability vector, so each partial sum is a sub-probability vector, bounded
+  by 1.
+- *A computable error bound.* Truncating at \(K\) terms leaves exactly the
+  Poisson tail,
+  \[ \big\|e^{M}v - \textstyle\sum_{k\le K}\big\|_1
+     = 1 - \sum_{k \le K} e^{-\lambda}\frac{\lambda^k}{k!}
+     = \Pr\{\mathrm{Poisson}(\lambda) > K\}, \]
+  which is known before the answer is. So \(K\) is chosen adaptively until the
+  bound drops below =tol=: a guaranteed bound on the lost mass, not a fixed
+  term count. It bounds the /total/ mass, not the error in each cell, which is
+  why admove sets =tol= well below RTMB's default (see "Truncation tolerance").
+
+Refs: Jensen (1953, /Scand. Actuar. J./ 1953(sup1):87--91) introduced the
+method ("Jensen's method", also "randomization"); Grassmann (1977, /Comput.
+Oper. Res./ 4:47--53) is an early numerical application, for transient
+queueing solutions. Sherlock (2021, /Comput. Stat./ 36:2863--2887) is the
+version =expAv= implements: \(\nu^\top e^{Q}\) for a large sparse rate matrix
+inside a likelihood, truncation by a bound on the missing mass, and occasional
+renormalisation of the partial sum against overflow at large \(\lambda\)
+(=expAv='s =rescale= / =rescale_freq=). Grassmann and Sherlock are the two
+references of the =RTMB::expAv= help page. Overview: van Dijk, van Brummelen &
+Boucherie (2018, /Perform. Eval./ 118:8--32), which the methods paper cites
+for the choice of \(K\).
+
+*** Cost, and what makes it expensive
+
+\(K \approx \lambda + c\sqrt{\lambda}\), and \(\lambda = \max_i|M_{ii}|\) is the
+largest total exit rate times \(\Delta t\). For diffusion the rate out of a
+cell is \(\sim 4D\,\Delta t/h^2\), so \(\lambda\) scales with \(D\), with
+\(\Delta t\), and with \(1/h^2\): *halving the grid spacing quadruples the
+number of terms*, on top of quadrupling the cells. A stiff generator (fine
+grid, strong diffusion, long step) is where ="expav"= loses its advantage
+(stiffness is the known weak point of uniformization: Reibman & Trivedi 1988,
+/Comput. Oper. Res./ 15:19--36), and where an optimiser step into large \(D\)
+can make one likelihood evaluation arbitrarily long.
+
+=RTMB::expAv= has an =Nmax= argument for that, exposed as =conf$ctmc_nmax=
+(default =NULL=, i.e. \(2\times 10^{9}\), no cap in practice). Choose it as
+=qpois(1e-14, rhomax, lower.tail = FALSE)= (the =tol= of "Truncation
+tolerance") for a plausible upper bound =rhomax=. A capped step loses
+probability mass, so its nll is worse and =nlminb= rejects it; a cap of 1 can
+give =Inf= (one term cannot reach a recapture cell two cells away). The cap is
+only harmless if it does not bind at the estimates: =nll()= reports
+=ctmc_exit= (exit rate \(\times\) the longest step, per cell and cached slice,
+i.e. the Gershgorin radius =expAv= takes \(\lambda\) from), =admove()= stores
+its maximum as =fit$ctmc_rho=, and =.check_ctmc_nmax_binds()= warns when the
+terms it needs reach the cap. RTMB's own per-step "reduced to 'Nmax'" warning
+is muffled in =.ctmc_step()=.
+
+*The worst cell sets the cost of every step.* \(\lambda\) is a maximum over the
+*whole grid*, and the CTMC evaluates \(D\) in every cell, unlike the KF, which
+only reads it along the predicted means. The preference smooths extrapolate
+linearly beyond the outer knots, and the knots sit in the band the tags visited
+(see "Default knot placement"), so grid cells whose covariate lies outside that
+band get a \(\log D\) that no tag constrains, amplified by the distance from
+the nearest knot. And \(K\) is on the tape: a steep trial step of =nlminb=
+retapes at a large \(K\) and can exhaust memory. IOTC example: tags saw
+22.0-30.5 °C, the grid went down to ~19.9 °C, diffusion knots at 26/28. On 300
+tags with 1201 steps the tape took 0.25 GB at =par = 0=, 0.53 GB at the
+estimates and 1.97 GB with the \(\beta\) slope one unit/°C steeper; 2500+ tags
+went past 400 GB. Remedies: clamp the covariate field to the tag range, use a
+constant \(D\), or set =ctmc_nmax=.
+
+Transport enters \(\lambda\) the same way: the advective outflow of a cell is
+about \(|\gamma|(|u|+|v|)/h\) (exactly so under upwind; SG approaches it at
+large Pe), and the worst cell of the *current* field sets it. IOTC, currents
+read at the 500 km cell centres from the 0.25° field: at \(\gamma = 1\) the
+largest advective exit rate is 7.2/month in the median month and 16.1/month in
+the worst (Somali jet), against 3.5/month for diffusion at the fitted \(D\).
+\(\gamma\) is unbounded and starts at 0, so one large trial step multiplies
+\(\lambda\). Block-averaging the currents to the cells lowers the maximum to
+11.4/month; bounding \(\gamma\) and =ctmc_nmax= bound it. Still, in a fit with
+currents and three diffusion knots (22, 26.25, 30.5 °C) the fitted \(\gamma\)
+was only 0.33, and the cold diffusion knot ran to its upper bound:
+\(\lambda = 25\) at the estimates, 10.9 GB peak. The diffusion end the tags
+barely constrain is the bigger lever.
+
+*** Practicalities in the code
+
+- =transpose = TRUE=: we need \(\pi^\top e^M = (e^{M^\top}\pi)^\top\) anyway,
+  and column-compressed sparse storage makes \(e^{M^\top}v\) the cheap
+  direction.
+- =rescale_freq = 1=: renormalise the running vector at *every* term. The
+  default 50 is documented as sufficient up to spectral radius \(\sim 10^6\)
+  (\(\texttt{double.xmax}^{1/50}\)), but a stiff generator here still overflows
+  to =NaN=, so the extra cost is paid unconditionally.
+- =uniformization = TRUE= is passed explicitly. Without it there is no error
+  bound to stop on, and the call runs towards =Nmax= terms of the cancelling
+  series. So ="expav"= means *uniformized* ="expav"=.
+- The term count is part of the tape: when the parameters move enough that
+  \(K\) changes, RTMB retapes. Expected, but the first iterations of an
+  optimisation can retape repeatedly.
+
+*** Truncation tolerance
+
+Code: =.ctmc_expav_tol= (=tol= of =RTMB::expAv()= in =.ctmc_step()=, 1e-14),
+=.check_ctmc_nmax_binds()=, =R/ctmc.R=
+
+=expAv= stops at \(K = \) =qpois(tol, lambda, lower.tail = FALSE)= terms, so
+the mass lost per step is at most =tol=. That is an L1 bound on the whole
+vector: it says nothing about any single cell. The likelihood takes the log of
+the probability in the recapture cell, which for an unlikely recapture is
+small, so a lost \(10^{-8}\) can be a large /relative/ error there, and the
+per-tag errors add up over tags and steps.
+
+With RTMB's default =tol = 1e-8= the taped =obj$fn= was off by \(4\times
+10^{-5}\) (=rho_s = 0.8=) and \(7.6\times 10^{-4}\) (=rho_s = 2=) from
+="expm"= on the 0.25-cell fixture of =test-conf.R= (5 conventional + 2 archival
+tags, seed 1). The nll error is about \(10^{5}\times\) =tol=:
+
+| =tol=   | nll - expm         |
+|---------+--------------------|
+| 1e-8    | \(7.6\times10^{-4}\) |
+| 1e-10   | \(4.1\times10^{-6}\) |
+| 1e-12   | \(1.4\times10^{-8}\) |
+| 1e-14   | \(4.5\times10^{-11}\) |
+
+(=obj$report()= at the same parameters matched ="expm"= even at =1e-8=; the gap
+is in the taped =fn=, which is what the optimiser sees.)
+
+=1e-14= costs little, because \(K\) grows only by \(O(\sqrt{\lambda\,
+\log(1/\mathrm{tol})})\): relative to =1e-8= it is +45 % terms at
+\(\lambda = 1\) (11 -> 16), +31 % at 10, +16 % at 100, +6 % at \(10^3\), +2 % at
+\(10^4\). The expensive, stiff steps are exactly the ones where the increase is
+smallest.
+
+Keep =.check_ctmc_nmax_binds()= on the same constant: it recomputes \(K\)
+to decide whether =ctmc_nmax= binds, and with a looser =tol= than =expAv= uses
+it would miss a cap that truncates.
+
+*** Why =expav= is the default
+
+Code: =default_conf()= in =R/conf.R=
+
+="expm"= is dense: \(O(n_c^3)\) work and \(O(n_c^2)\) memory per step, against
+\(O(K n_c)\) for ="expav"=. How bad that is depends on the RTMB version
+(DESCRIPTION allows =RTMB >= 1.0=):
+- RTMB 1.9 has no AD method for =Matrix::expm=, so =Matrix::expm(Mstar)= runs
+  the whole dense scaling-and-squaring algorithm in AD arithmetic and records
+  every scalar multiply-add. On a 133-cell grid that is ~15 matrix products of
+  \(133^3 \approx 2.4\times10^6\) operations, tens of millions of tape nodes
+  per step. An IOTC fit of 300 conventional tags at =min_dt = 1= (~2600 steps)
+  exhausted a 15 GB machine. It fails by running out of memory, not by
+  returning a bad answer.
+- RTMB 2.0 dispatches =Matrix::expm= on =advector= / =adsparse= to its own
+  method (=math_expm=), so ="expm"= tapes and runs. It is still dense: a toy
+  chain of 200 steps on 133 cells tapes in 3.3 s with ="expm"= and 0.36 s with
+  ="expav"=, same value and gradient.
+
+="expav"= measured on IOTC (133 cells, =min_dt = 1=, two covariates, 4 free
+parameters), building the objective only:
+
+| tags | sub-steps | MakeADFun | tape (peak RSS - baseline) |
+|------+-----------+-----------+----------------------------|
+|   10 |        80 | 11.3 s    | 0.13 GB                    |
+|   39 |       332 | 18.4 s    | 0.32 GB                    |
+|  119 |      1033 | 46.0 s    | 0.90 GB                    |
+
+Linear in sub-steps at ~0.85 MB and ~39 ms of taping each; =fn= and =gr= then
+return in under 0.1 s at every size.
+
+*** Caching the CTMC generator
+
+Code: =.ctmc_generator()=, =.ctmc_gen_cache()=, =.ctmc_slice_key()= in
+=R/ctmc.R=; =slice()= in =.make_habi()=, =R/habi.R=; =slice()= in
+=.make_transport()=, =R/flow.R=
+
+\(Q\) never depends on the tag. =move= and =D= are evaluated on the *whole*
+grid =xygrid=; only the vector the exponential is applied to is tag-specific.
+Building \(Q\) is the expensive part, because =habi$tax$grad(xygrid, t)=
+evaluates the spline derivative at every cell centre through =interpol2Dfun=
+atomics. =.ctmc_gen_cache()= therefore builds it once per slice and taping, and
+=nll()= reports the number built as =ctmc_ngen=.
+
+*The key is the slice alone, not (slice, dt).* Every off-diagonal entry is
+exactly linear in \(\Delta t\): upwind applies \(\mathrm{pos}(v)\) (positively
+homogeneous), central \(\tfrac12 v\), SG \(\frac{D}{h^2}B(-vh/D)\) (Pe is
+unchanged when \(v\) and \(D\) both scale with \(\Delta t\)), diffusion is
+\(D/h^2\), and the diagonal is a row sum of
+those. Hence
+
+\[ M(\text{slice}, \Delta t) = \Delta t \cdot Q(\text{slice}) , \]
+
+so =.ctmc_generator()= builds \(Q\) at \(\Delta t = 1\) and =.ctmc_step()=
+scales it. *Do not fold \(\Delta t\) back in*: it is what makes the key the
+slice, and what makes a subdivided step exact (next section).
+
+Exact in exact arithmetic, but *not bit-identical* to a generator built with
+\(\Delta t\) inside: \((D\,\Delta t)/h^2\) and \(\Delta t\,(D/h^2)\) round
+differently, and =rowSums= then sums differently-rounded terms (~1e-15 per
+entry). No test may use =identical()=.
+
+*The key is read off the habi object, not off the breakpoints.* =slice(t)=
+returns the same =it=/=is= indices =val()= and =grad()= select on, so the key
+cannot drift from what is actually read, and seasonality comes free because
+=t2index()= does =t %% period= internally. Cache correctness is therefore
+*independent of lattice alignment*: a missing break costs reuse, never
+correctness.
+
+*Taxis and diffusion are both in the key.* =tax= and =dif= are built over
+different fields (=conf$taxis=, =conf$diffusion=) and slice at different times,
+so the key concatenates both =slice()= vectors. Keyed on the diffusion slices
+alone, taxis on monthly SST with diffusion on a static field would reuse the
+generator of the first SST month for the whole year, with no warning
+(=test-roles.R=). The simulator's =key(t)= (=default_sim_funcs()=) passes =tax=
+as well.
+
+*Transport has its own time axis and is in the key.* The flow fields
+(=.make_transport()=, =R/flow.R=) change at their own times (=dat$time_flow=)
+and, with =conf$n_seasons_transport > 1=, at their own season starts.
+=.make_transport()= therefore has its own =slice()= (season plus one
+=t2index()= per field), appended to the key. Without it a current that changes
+within one covariate slice silently reuses the generator from that slice's
+first transport state (=test-ctmc-events.R=, "the CTMC generator follows the
+flow field time slices"). Every time-varying input to \(Q\) must be in the key.
+
+*One cache per taping.* The cache is an environment local to =.ctmc_loglik()=
+and must stay that way, for the same reason the spline derivative tape must:
+see "Two invariants the cache depends on" above. The live trap here is that
+=tmb_all <- c(dat, conf)= is captured by the closure =MakeADFun()= tapes and
+persists across every =obj$fn()= and every retape, so writing the cache into
+=dat= would look like it works and be wrong. The regression test
+(=.expect_group_equiv()= in =test-ctmc-events.R=) evaluates at several
+parameter vectors *and after =obj$retape()=*: a cache bound to a stale tape is
+right at the taping point and wrong away from it.
+
+*** The aligned CTMC lattice
+
+Code: =conf$ctmc_groups=, =.ctmc_lattice()=, =.ctmc_breaks()= in =R/ctmc.R=;
+=.ctmc_grid()=, =.time_grid()=, =.resolve_min_dt()= in =R/step.R=;
+=.build_time_breaks()= in =R/utility.R=
+
+With =ctmc_groups = "auto"= (default) or ="align"=, each tag's lattice (or a
+release event's, from the union of the members' times) is cut at its
+observation times and at every slice boundary inside it (=.ctmc_breaks()=):
+covariate and spline slices of the fields in a role, the flow field times and
+transport season starts. Seasonal values are
+phases, so they are replicated over the periods the tags span, and the period
+boundaries themselves are added because \(t \bmod p\) is discontinuous exactly
+there. =.time_grid()= then splits each segment into
+\(\lceil \text{length}/\text{min\_dt} \rceil\) equal steps. For the CTMC
+=.resolve_min_dt()= gives =min_dt = Inf= unless set: one exact exponential per
+segment. No step spans two slices.
+
+Two things follow. The generator is exactly constant within a step, so
+subdividing one is exact: \(e^{Q(a+b)} = e^{Qa}e^{Qb}\) when \(Q\) is the same
+on both parts. *That is the load-bearing fact for release events*: it is what
+lets members with different observation times share one refined lattice. And
+cache reuse is maximal. This is the propagation of the methods paper
+(piecewise-constant generator, exact between observation times and slice
+boundaries).
+
+=ctmc_groups = "off"= keeps the per-tag lattice anchored at each tag's release
+(=time_mode = "legacy"=: =.build_time_breaks()= in ="fill_gaps"= mode, steps of
+at most =min(min_dt, median gap)=, =min_dt= 0.1 (=.min_dt_legacy=) unless set).
+A step can span two
+covariate slices and is evaluated with the slice its *start* falls in. It
+exists so the pinned constants of =test-ctmc-events.R= reproduce; it is not the
+exact propagation of the paper.
+
+The two lattices differ. Not a bug but a finer discretisation, and the test
+says so in the only way that distinguishes the two: the ="align"= - ="off"= gap
+must *shrink as =min_dt= halves* (=test-ctmc-events.R=, "the aligned lattice is
+a refinement, not a different model": 0.8, 0.4, 0.2, monotone, and the last
+gap below 1/100 of the first).
+
+A trap for anyone testing this: *at =par = 0= the model is time-homogeneous*.
+There is no taxis and a single diffusion knot gives \(D = e^0 = 1\), so the
+generator is the same matrix in every slice and alignment provably cannot change
+the answer. Evaluated at the origin the test passes on a gap of pure =expAv=
+truncation noise and proves nothing.
+
+*** Release events
+
+Code: =conf$ctmc_groups = "auto"=, =set_release_events()=, =.ctmc_partition()=,
+=.ctmc_groupable()=, =.ctmc_event_pass()= in =R/ctmc.R=
+
+A tag whose distribution is never conditioned on an observation is a pure
+forecast from its release cell: its trajectory depends on \((\text{cell},
+t_0)\) and nothing else. Every such tag released together follows the *same*
+trajectory, and each one's likelihood is read off a single shared forward pass
+at its own observation times. A tag that *is* updated diverges at its first
+observation, so the split is per tag, not per model, and a model may mix both.
+Grouping runs only under ="auto"=.
+
+Groupable (=.ctmc_groupable()=) means: at least two rows and two distinct
+times, =use[1] != 0=, =ic[1]= not =NA=, a valid tag type, =dat$do_update=
+=FALSE= for the tag's type *on every row*, and every row's type in the
+=tag_types= of =set_release_events()= (default ="c"=). The key is the release
+cell and release time. The lattice is the union of the members' times and the
+slice boundaries, split by the global =min_dt=, so members need share only
+release cell and time. Singletons go to the per-tag pass, which costs exactly
+the same.
+
+Two traps:
+- Read =dat$do_update= (the configuration), not anything on the tag rows. The
+  test runs =do_update = c(TRUE, TRUE, TRUE)= and requires that nothing
+  groups.
+- =dat$do_update[tt] %in% FALSE= is NA-safe. An out-of-range tag type gives
+  =NA= and is not grouped, which is the safe direction.
+
+Inside the shared pass, =amb_lw= is a *list with one slot per member*. A
+shared vector would pool the candidate mixtures across members and give a
+finite, plausible, wrong likelihood: the failure mode with no signature. The
+per-member mixture test ("an ambiguous final event stays a per-member mixture
+when grouped") catches it, and is stronger than equality to the per-tag pass.
+
+Contributions go straight into =loglik_tags[members[m]]=, the same statement as
+in =.ctmc_tag_pass()=, so there is no index mapping to get wrong. Members are
+integer indices from =which()=, never re-derived by id name:
+=.disambiguate_ids()= can have renamed them. Under =dat$dbg= there is an
+assertion that members and singles together cover every tag exactly once. An
+index that drifts moves a term onto the wrong tag *without changing the total*,
+so only per-tag output would show it; the equivalence test therefore compares
+=loglik_tags= element-wise.
+
+=set_release_events()= stores a *policy*, not a materialised grouping:
+=admove()= re-runs =check_tags()=, which can drop rows, recompute =ic= and
+rename ids, so anything resolved earlier goes stale silently. Exact grouping
+(the default) stores no map at all and the engine derives the key itself. Only
+=t_tol=/=dist_tol= > 0 store an id -> key map, and those are an approximation,
+so the function warns with the number of merges and the largest displacement it
+applied. Ids not found at fit time fall back to the exact key.
+
+*** What it bought, measured
+
+IOTC conventional tags, 131-cell grid, =min_dt = 1=, =expav=, one temperature
+covariate. 300 tags, sampled as whole release events:
+
+| mode     | MakeADFun | gr    | peak - baseline | nstep | ngen | grouped |
+|----------+-----------+-------+-----------------+-------+------+---------|
+| ="off"=  | 30.1 s    | 0.20s | 0.64 GB         |  2826 |  113 |       0 |
+| ="auto"= | 20.3 s    | 0.11s | 0.42 GB         |  1415 |  116 | 258/300 |
+
+The release structure of the fleet is what makes this work: 3675 tags fall into
+*464* distinct exact release events, 390 of them holding more than one tag and
+*98 % of tags* in a multi-tag event, the largest holding 52, from only 22
+distinct release cells and 435 distinct release times.
+
+Two measurement traps, both of which produced confident wrong answers:
+- *Do not benchmark on a random subsample.* A random 40 of 3675 tags spread over
+  464 events grouped 6, because random sampling destroys exactly the structure
+  being exploited. Sample whole release events.
+- *Do not run both modes in one process.* =VmHWM= is a process-wide high-water
+  mark that never resets, so the second mode inherits the first one's peak and
+  ="auto"= appears to need *more* memory while doing half the work. One mode per
+  invocation.
+
+=ngen= is ~113 either way: the cache does not depend on =ctmc_groups=, and it
+carries the bulk of the saving on its own.
+
+** Tag location distributions and release predictions
+
+Code: =tag_predictions()= / =.ctmc_tag_pred()= / =.ctmc_quantile_resid()= in
+=R/tag_pred.R=; =release_predictions()= in =R/release.R=;
+=.ctmc_tag_pass(record = )=, =.ctmc_ctx_from_fit()=, =.ctmc_lattice()= in
+=R/ctmc.R=; =.nll_data()= in =R/fit.R=
+
+Neither function has a forward pass of its own. Both rebuild the data =nll()=
+is taped with (=.nll_data()=, the same function =admove()= calls) and a CTMC
+context from the estimates in plain numbers (=.ctmc_ctx_from_fit()=), and step
+with the likelihood's leaves on its lattice (=.ctmc_lattice()=, shared with
+=.ctmc_loglik()=): same lattice, same generator, same exponential. Neither uses
+the prediction times =dat$pred$time= or the generators =fit$pred$mstar=: the
+prediction times are a display choice and must not enter here.
+
+- =tag_predictions()= on a CTMC fit runs =.ctmc_tag_pass()= with a =record=
+  environment, into which the pass writes the distribution each tag row is
+  scored against (before its update, without observation error), and
+  summarises it into the columns of the KF table: mean over the cell centres;
+  variance over the cells plus \(h^2/12\) per axis (position within a cell,
+  which the CTMC does not resolve) plus the observation error where
+  =.ctmc_obs_dist()= applies one; =logdens= = the row's likelihood term minus
+  log cell area. Check: per tag, =logdens + log(area)= sums to =loglik_tags= of
+  the fit (=test-tag-pred.R=). =type = "forecast"= sets =do_update= to =FALSE=,
+  the CTMC counterpart of the KF forecast in "Predicted vs observed
+  positions". The distributions ride
+  along in =attr(, "ctmc")= for =plot_tag_pred()=.
+- =z_x=, =z_y= are *not* standardised by that mean and variance: they are
+  quantile residuals of the whole cell distribution (=.ctmc_quantile_resid()=),
+  by the Rosenblatt transform: x from the distribution of the grid column, y
+  from the rows within the observed column. Exact positions: the likelihood
+  only uses the cell, a discrete outcome, so the residual is randomised
+  between the CDF values at the cell's edges (Dunn & Smyth 1996; Thygesen et
+  al. 2017), seeded locally (=seed=, default 1). With observation error the
+  likelihood treats the position as uniform in the cell plus the normal error
+  (the cell-integrated normal of =.ctmc_obs_dist()=), which is continuous: CDF
+  at the observed position, no randomisation. Using the observed position
+  within the cell for exact observations is rejected: it assumes positions are
+  spread evenly within cells, which the likelihood does not use and reporting
+  grids or fishing grounds can violate. The KF keeps its z: for independent
+  Gaussians they are the same transform.
+- =release_predictions()= steps a point mass from any release cell and time
+  with =.ctmc_step()=. Its lattice uses the rule of =.ctmc_tag_pass()=
+  (=.ctmc_grid()=) with slice boundaries over the release windows (not the tag
+  range), so a release at a tag's release, predicted at the tag's times,
+  reproduces that tag's forecast exactly (=test-release-pred.R=). Animals
+  released together share one distribution, so =n= only scales it.
+
+Invariants: =record= is only ever set off the tape (=nll()= never passes it),
+and nothing recorded feeds back into =loglik_tags=. A tag grouped into a
+release event by =.ctmc_loglik()= is shown from its own per-tag pass; that is
+exact because the lattice is aligned (see "The aligned CTMC lattice"), and
+agrees with the fit to rounding.
+
+
+** CTMC simulation uses the likelihood's generator
+
+Code: =.sim_one_tag()=, =.sim_ctmc_ctx()=, =default_sim_funcs()= in =R/sim.R=
+
+=sim_tags(sim_engine = "ctmc")= steps with =.ctmc_generator()= and
+=.ctmc_step()=, fed with the simulation functions (=default_sim_funcs()=) in
+place of the habi objects, on the likelihood's time grid (=.time_grid()= with
+the slice boundaries, one exact step per segment). The drift is therefore
+\(\kappa \nabla h\) plus transport, as in the fitted model, and
+=sim_tags(fit = )= simulates the fitted model. The KF branch is consistent in
+the same way (=kappa * grad h * dt=, variance increment =2 D dt=). Checks:
+=test-sim.R= compares the two generators at the estimates; 600 tracks from one
+release matched =release_predictions()= (chi-squared p = 0.41). Do not give
+the simulator its own generator.
+
+*Transitions are cached across tags.* =default_sim_funcs()= returns =key(t)= =
+=.ctmc_slice_key()= of its own habi objects, and =sim_tags()= passes one
+environment (=ctmc_cache=) to all its =.sim_one_tag()= calls. Per key and step
+length it stores the generator and the transition row out of each visited cell
+(for the first segment of a step, which starts from a point mass). Same seed,
+same tracks (=test-sim.R=, "cached CTMC transitions give the same tracks"); 1000
+tags on a 15 x 15 grid with 240 steps take ~1.7 min. The key must cover every
+way the simulation functions depend on t. It does for the habi-based defaults,
+which is why a user-supplied =tax=, =dif= or =transport= in =funcs= drops the
+key (no caching) unless =funcs$key= is given too.
+
+** Occupancy between observations
+
+Code: =tag_occupancy()=, =.tag_occupancy_one()=, =.occ_step()=,
+=plot_tag_occupancy()= (=R/occupancy.R=)
+
+=tag_predictions()= shows the distribution at a row given the data before it;
+=tag_occupancy()= gives the distribution at any time given all the data of the
+tag, \(\alpha(t) \circ \beta(t)\), and its time integral, the expected time in
+each cell. For a mark-recapture tag it is the bridge of the movement model
+between release and recapture. It is computed by a forward and a backward
+pass of the chain (Bladt and Sørensen 2005). CTMC fits only.
+
+- Forward \(\alpha \leftarrow \alpha P\), backward \(\beta \leftarrow P
+  \beta\), so \(\alpha \cdot \beta\) is the same total at every time; each time
+  point is normalised by that total, so the scaling of the passes cancels.
+  The forward step is =.ctmc_step()=; the backward one
+  (=.occ_step(forward = FALSE)=) uses the same matrix exponential method,
+  =RTMB::expAv(transpose = FALSE)= with =ctmc_method = "expav"=, else
+  =Matrix::expm()=.
+- Emissions at the rows, as in the likelihood: the cell distribution of a
+  position (=.ctmc_obs_dist()=); an ambiguous last event is the prob-weighted
+  mixture (candidates must share a time).
+- Every row conditions the distribution, including tag types with
+  =do_update= FALSE: this is the smoothing distribution of the model, not a
+  re-run of the likelihood's pass.
+- The grid: release, rows, window and requested times, the slice boundaries
+  (=.ctmc_breaks()=, generator constant per step), split into steps of at most
+  =dt= (default span / 200). The time integral is the trapezoid rule on it.
+
+Test: =tests/testthat/test-occupancy.R=, "mark-recapture bridge" (all mass in
+the release cell at the release and in the recapture cell at the recapture,
+no time lost).
+
+* Spatial reference: CRS units vs stored units
+
+Code: =create_sref()=, =crs()= / =units_space()= / =crs_scale()= and their
+replacement functions, =.in_m()=, =.units_from_scale()=, =.guess_crs_scale()=,
+=.transform_xy_columns()=, =scale_sref()= -- =R/sref.R=, =R/methods.R=.
+
+An =admove_sref= carries three fields that describe *one* relation:
+
+\[ x_{\text{stored}} = \mathcal{T}(\text{lonlat}, \texttt{crs}) \times \texttt{crs\_scale} \]
+
+=crs= is the projection, =units= the label of the numbers actually stored in
+=xygrid= / =x= / =y= / the =admove_cov= dimnames, and =crs_scale= the factor
+linking them. The three are complementary, not redundant, and the common
+configuration has =crs= and =units= *disagreeing on purpose*: a metre-based
+=aeqd= projection whose coordinates are stored in km, i.e.
+
+#+begin_src R
+create_sref(crs = "+proj=aeqd +lat_0=0 +lon_0=-110 +datum=WGS84 +units=m +no_defs",
+            units = "km")
+## crs units    metre
+## stored units km
+## crs scale    0.001
+#+end_src
+
+This is what =vignettes/admove.Rmd=, =data-raw/make_skjepo.R= and
+=data-raw/prepare_northsea_cov.R= use. Storing km rather than metres keeps the
+model coordinates, the diffusion scale and the taxis scale at
+\(O(1)\)--\(O(10^3)\), which matters for the optimiser; the projection itself
+stays a standard metre CRS that =sf= and =terra= understand.
+
+** Why =crs()= does not adopt the stored unit
+
+=crs()= returns the CRS of the *unscaled* coordinates. Folding =units= into it
+-- returning a =LENGTHUNIT["kilometre",1000]= flavour of the same projection
+because =units_space()= says km -- reads more consistent but breaks every
+consumer, because they all undo =crs_scale= first and then hand the result to
+=sf=:
+
+- =.transform_xy_columns()=: =x / crs_scale= \rarr =st_as_sf(crs = sp_old$crs)=
+  \rarr =st_transform(crs = sp_new$crs)= \rarr =* sp_new$crs_scale=.
+- =.mask_cells()= (=R/grid.R=): =xygrid / crs_scale= \rarr
+  =st_as_sf(crs = sref$crs)= \rarr =st_transform(4326)=.
+- =plot_land()= / =.crop_land_to_window()=: =usr / crs_scale= in the CRS, then
+  =* crs_scale= back.
+- =st_crs.admove_*= (=R/sref.R=): hands =crs(x)= straight to the user for use
+  with =sf=.
+
+Each of those would convert by 1000 twice. And the unit-adjusted CRS is not
+always constructible: =crs_scale = 1e-6= (used in
+=vignettes/articles/spatial-grids.Rmd=) has no unit name.
+
+So the invariant is: *=crs()= is metadata about the projection, =units_space()=
+and =crs_scale()= are metadata about the numbers.* Any new code that passes a
+stored coordinate to =sf= or =terra= must divide by =crs_scale= first.
+
+** The composite ="<unit>_x_<factor>"= label
+
+A scaling with no unit name is labelled =metre_x_1e-06= rather than left
+unnamed. =.in_m()= parses that form back (=res2 <- 1/as.numeric(tmp[2])=) and
+=.units_from_scale()= writes it, so the two are exact inverses:
+=.in_m(base) / .in_m(.units_from_scale(base, s)) == s=. Both functions must be
+changed together; =tests/testthat/test-sref.R= pins the round trip.
+
+=scale_sref()= accumulates onto an existing suffix (a =_x_1e-06= label rescaled
+by \(10^3\) becomes =km=, not =metre_x_1e-06_x_1e+03=), which is why it strips
+the suffix and multiplies the factor into =scale= before relabelling.
+
+** Deriving, not overriding
+
+=create_sref()= derives whichever of =units= / =crs_scale= is missing and keeps
+both when both are given, warning if they disagree. =add_sref()= and
+=transform_sref()= pass the =crs_scale= they derived (and may have rescaled the
+coordinates by) straight into =create_sref()=, so that value must survive.
+Recomputing =crs_scale= from =units= there would leave coordinates divided by
+1000 with =crs_scale = 1=. Tested in =test-sref.R= ("create_sref() keeps an
+explicitly supplied crs_scale", "add_sref() keeps an explicit crs_scale and
+rescales the grid").
+
+** create_grid(): ranges are in the stored units
+
+Without =x=, =xrange=, =yrange= and =cellsize= are taken in the stored units
+that =units= / =crs_scale= declare, and the grid is built from those numbers as
+they are: =create_sref(crs, units, crs_scale)=, then =add_sref()=, no rescale.
+With =x=, they are in the stored units of =x= and override its extent.
+
+The reading does not depend on the form of =crs= (PROJ string, WKT or
+=sf::crs=) and is the same as with =x=. Without =units= the ranges are in the
+unit of the CRS. Tested in =tests/testthat/test-grid-ranges.R=.
+
+** Why the replacement functions refuse on data objects
+
+=units_space(x) <- "km"=, =crs(x) <- ...= and =crs_scale(x) <- ...= would poke a
+single field. On an object that carries coordinates that leaves the other two
+fields *and the coordinates themselves* stale -- a grid in metres relabelled km
+with =crs_scale= still 1, which then propagates into =setup_data()= and the
+likelihood without any error. So on a grid, covariate, tag or data object they
+error (=.stop_sref_setter()=) and name the function that moves everything at
+once (=scale_sref()=, =add_sref()=, =transform_sref()=). On a bare
+=admove_sref=, which has no coordinates, they recompute the dependent fields
+instead.
+
+=sref<-= is deliberately left as a raw field setter: it is the plumbing that
+=add_sref()=, =scale_sref()= and =transform_sref()= write through.
+
+* Land in spatial plots
+
+Code: =plot_land()=, =.land_pieces()=, =.land_under()=, =.land_coast()=,
+=.prob_image()= -- =R/plotting.R=; every =plot_land= argument of the map
+plots (=plot_cov()=, =plot_flow()=, =plot_grid()=, =plot_taxis()=,
+=plot_advection()=, =plot_diffusion()=, =plot_pref_grid()=,
+=plot_tag_occupancy()=, =plot_release_pred()=, =plot_tags()=).
+
+Land is never filled on top of values. A filled polygon over a raster (a
+covariate, the taxis or diffusion field, grid cells, CTMC probabilities) hides
+the cells that straddle the coast and reads as "no values here", which is
+wrong wherever the grid extends onto land at the coarse Natural Earth
+resolution. The order in a panel is therefore:
+
+1. land fill, no border (=.land_under()=, which returns the cropped pieces);
+2. the values (=image()=);
+3. the coastline only (=.land_coast(pieces)=), before arrows, points or tags.
+
+=.land_pieces()= crops and projects the land once per panel, so the second
+pass costs only the drawing. =plot_land()= draws fill and coastline in one
+call, for plots without values underneath. With =add = TRUE= a plot draws only
+the coastline, since the plot it is added to has already drawn its values.
+Points-only maps (=plot_tags()=, =plot_tag_resid()=, =plot_tag_pred()=) draw
+the land first and their marks on top, which already satisfies the rule.

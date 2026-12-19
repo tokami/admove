@@ -20,19 +20,40 @@
 ##'   directions. If \code{NULL}, a default value is derived from the spatial
 ##'   extent.
 ##' @param xrange Numeric vector of length 2 giving the range of the x
-##'   dimension of the spatial domain. Ignored if extracted from \code{x}.
+##'   dimension of the spatial domain. If \code{x} is supplied as well,
+##'   \code{xrange} takes precedence over the extent of \code{x} and is given in
+##'   the stored units of \code{x}.
 ##' @param yrange Numeric vector of length 2 giving the range of the y
-##'   dimension of the spatial domain. Ignored if extracted from \code{x}.
+##'   dimension of the spatial domain. If \code{x} is supplied as well,
+##'   \code{yrange} takes precedence over the extent of \code{x} and is given in
+##'   the stored units of \code{x}.
 ##' @param select Controls which cells are retained in the grid. If
 ##'   \code{FALSE} (default), all eligible cells are kept. If \code{TRUE} or an
 ##'   integer value, cells can be selected interactively. If a numeric vector of
 ##'   length greater than 1 is supplied, it is interpreted as cell indices to
 ##'   retain; if all supplied indices are negative, those cells are removed.
-##' @param crs Optional coordinate reference system for the grid.
-##' @param units Optional spatial units for the grid, for example
-##'   \code{"degree"}, \code{"m"}, or \code{"km"}.
-##' @param crs_scale Optional scaling between CRS units and the numeric units
-##'   used in the grid.
+##'   The indices are positions in the full rectangle of cells (column-major,
+##'   as \code{which(is.na(grid$celltable))}), not the cell numbers in
+##'   \code{celltable}; to drop cells by number use
+##'   \code{-which(grid$celltable \%in\% ids)}. Cells missing in \code{x}
+##'   (a grid, data or covariate) stay missing.
+##' @param mask Optional land/water mask applied after all other cell
+##'   selection. \code{NULL} (default) keeps all cells, \code{"water"} drops
+##'   cells whose centre lies on land, and \code{"land"} drops cells whose centre
+##'   lies in water. Uses the bundled Natural Earth 1:110m land polygons and
+##'   requires a CRS in the spatial reference of the grid (see
+##'   \code{\link{add_sref}}) and the \pkg{sf} package.
+##' @param crs Optional coordinate reference system for the grid, as an EPSG
+##'   code, a WKT or PROJ string, or an \code{sf::crs} object (all equivalent).
+##'   Ignored if \code{x} carries its own spatial reference.
+##' @param units Optional spatial units in which the grid is stored, for
+##'   example \code{"degree"}, \code{"m"}, or \code{"km"}. Without \code{x},
+##'   \code{xrange}, \code{yrange} and \code{cellsize} are given in these
+##'   units, which may differ from the unit of \code{crs}: a metre-based
+##'   projection with \code{units = "km"} takes ranges in km. Defaults to the
+##'   unit of \code{crs}.
+##' @param crs_scale Optional scaling between CRS units and the stored units,
+##'   an alternative to \code{units} (see \code{\link{create_sref}}).
 ##' @param plot_land Logical; if \code{TRUE}, land masses are added to plots,
 ##'   where supported.
 ##' @param auto_layout Logical; if \code{TRUE}, plotting methods may adjust
@@ -71,6 +92,7 @@ create_grid <- function(x = NULL,
                         xrange = NULL,
                         yrange = NULL,
                         select = FALSE,
+                        mask = NULL,
                         crs = NULL,
                         units = NULL,
                         crs_scale = NULL,
@@ -87,21 +109,15 @@ create_grid <- function(x = NULL,
   use_raster <- FALSE
   use_grid <- FALSE
   is_na <- NULL
-  crs0 <- crs
-  units0 <- units
-  crs_scale0 <- crs_scale
   xcen_cov <- NULL
   ycen_cov <- NULL
 
-  if (!is.null(crs) && !all(is.na(crs))) {
-    units_try <- try(crs$units_gdal, silent = TRUE)
-    if (!inherits(units_try, "try-error")) {
-      units <- units_try
-    } ## else if (verbose) message("Both crs and units specified! They should align.")
-  }
-
-  sref <- create_sref(crs, units, 1)
-  crs_scale <- sref$crs_scale
+  ## Without 'x', xrange / yrange / cellsize are in the stored units that
+  ## 'units' (or 'crs_scale') declare, not in the unit of 'crs': the grid is
+  ## built from those numbers as they are, whatever form 'crs' takes (an
+  ## sf::crs object and a proj string of the same CRS give the same grid).
+  ## See dev/code_notes.org, "Spatial reference: CRS units vs stored units".
+  sref <- create_sref(crs, units, crs_scale)
 
   ## helper: map points -> NA-grid cell indices
   cell_index <- function(x, y, x0, y0, cellsize) {
@@ -227,8 +243,10 @@ create_grid <- function(x = NULL,
 
   } else if (!is.null(x) && (inherits(x, "admove_tags"))) {
 
-    xr <- range(x[,"x"])
-    yr <- range(x[,"y"])
+    ## an explicit xrange / yrange takes precedence over the tag extent, as for
+    ## the other kinds of 'x'
+    xr <- if (is.null(xrange0)) range(x[,"x"], na.rm = TRUE) else xrange
+    yr <- if (is.null(yrange0)) range(x[,"y"], na.rm = TRUE) else yrange
 
     sref <- sref(x)
 
@@ -240,11 +258,24 @@ create_grid <- function(x = NULL,
     ## because tag-to-cell assignment (cut(), left-open/right-closed intervals)
     ## would otherwise drop a tag sitting exactly on the lower grid edge, and the
     ## whole-cell expansion keeps xrange/yrange aligned with the xgr/ygr breaks
-    ## constructed below.
-    nx <- ceiling(diff(xr) / cellsize[1] - 1e-9) + 2L
-    ny <- ceiling(diff(yr) / cellsize[2] - 1e-9) + 2L
-    xrange <- xr[1] - cellsize[1] + c(0, nx) * cellsize[1]
-    yrange <- yr[1] - cellsize[2] + c(0, ny) * cellsize[2]
+    ## constructed below. A user-supplied range is taken as is.
+    if (is.null(xrange0)) {
+      nx <- ceiling(diff(xr) / cellsize[1] - 1e-9) + 2L
+      xrange <- xr[1] - cellsize[1] + c(0, nx) * cellsize[1]
+    }
+    if (is.null(yrange0)) {
+      ny <- ceiling(diff(yr) / cellsize[2] - 1e-9) + 2L
+      yrange <- yr[1] - cellsize[2] + c(0, ny) * cellsize[2]
+    }
+
+    if (isTRUE(verbose) && (!is.null(xrange0) || !is.null(yrange0))) {
+      n_out <- sum(x[,"x"] < xrange[1] | x[,"x"] > xrange[2] |
+                     x[,"y"] < yrange[1] | x[,"y"] > yrange[2], na.rm = TRUE)
+      if (n_out > 0) {
+        message(n_out, " of ", nrow(x), " tag positions lie outside the ",
+                "supplied xrange / yrange.")
+      }
+    }
 
   } else if (!is.null(x) && (inherits(x, "sf") || inherits(x, "sfc"))) {
 
@@ -254,8 +285,8 @@ create_grid <- function(x = NULL,
 
     ## dimensions
     bb <- sf::st_bbox(x)
-    xrange <- unname(c(bb["xmin"], bb["xmax"]))
-    yrange <- unname(c(bb["ymin"], bb["ymax"]))
+    if (is.null(xrange0)) xrange <- unname(c(bb["xmin"], bb["xmax"]))
+    if (is.null(yrange0)) yrange <- unname(c(bb["ymin"], bb["ymax"]))
 
     if (is.null(cellsize0)) cellsize <- c(diff(xrange) / 10, diff(yrange) / 10)
 
@@ -274,8 +305,8 @@ create_grid <- function(x = NULL,
 
     ## dimensions
     bb <- raster::bbox(x)
-    xrange <- c(bb[1,1], bb[1,2])
-    yrange <- c(bb[2,1], bb[2,2])
+    if (is.null(xrange0)) xrange <- c(bb[1,1], bb[1,2])
+    if (is.null(yrange0)) yrange <- c(bb[2,1], bb[2,2])
 
     if (is.null(cellsize0)) cellsize <- c(diff(xrange) / 10, diff(yrange) / 10)
 
@@ -389,6 +420,7 @@ create_grid <- function(x = NULL,
            ylim = yrange,
            xaxs = "i", yaxs = "i",
            xlab = "x", ylab = "y")
+      lg <- if (plot_land) .land_under(sref)
       c0 <- matrix(NA,
                    nrow = length(xcen),
                    ncol = length(ycen))
@@ -403,9 +435,7 @@ create_grid <- function(x = NULL,
             xlim = xrange,
             ylim = yrange,
             add = TRUE)
-      if (plot_land) {
-        plot_land(sref = sref)
-      }
+      .land_coast(lg)
       if (use_sf) {
         plot(sf::st_geometry(x), add = TRUE, border = "goldenrod2", lwd = 2)
       }
@@ -429,7 +459,9 @@ create_grid <- function(x = NULL,
 
   }
 
-  if (length(select) < 2) {
+  ## cells missing in 'x' (a grid, data or covariate) stay out also when
+  ## 'select' picks cells by index: the indices refer to the full rectangle
+  {
     if (use_grid) {
 
       idx1 <- x$celltable[cbind(cut(xygrid$x, x$xgr),
@@ -466,7 +498,7 @@ create_grid <- function(x = NULL,
         igrid <- igrid[idx,]
       }
 
-    } else if (use_sf && as.integer(select) < 1) {
+    } else if (length(select) < 2 && use_sf && as.integer(select) < 1) {
 
       pts <- sf::st_as_sf(xygrid, coords = c("x", "y"), crs = sf::st_crs(x))
       inside <- sf::st_within(pts, x, sparse = FALSE)[, 1]
@@ -484,6 +516,23 @@ create_grid <- function(x = NULL,
     }
   }
 
+  if (!is.null(mask)) {
+    keep <- .mask_cells(xygrid, sref, mask)
+    if (!any(keep)) stop("No grid cells left after applying mask = '", mask, "'.")
+    if (inherits(x, "admove_tags") && isTRUE(verbose)) {
+      itag_x <- findInterval(x[,"x"], xgr, rightmost.closed = TRUE)
+      itag_y <- findInterval(x[,"y"], ygr, rightmost.closed = TRUE)
+      removed <- paste(igrid$idx[!keep], igrid$idy[!keep])
+      n_out <- sum(paste(itag_x, itag_y) %in% removed)
+      if (n_out > 0) {
+        message(n_out, " tag position(s) fall into cells removed by mask = '", mask,
+                "'. The 1:110m coastline is coarse; consider a smaller cellsize or mask = NULL.")
+      }
+    }
+    xygrid <- xygrid[keep, , drop = FALSE]
+    igrid <- igrid[keep, , drop = FALSE]
+  }
+
   celltable[cbind(igrid$idx, igrid$idy)] <- 1:nrow(igrid)
 
   res <- list(
@@ -499,23 +548,7 @@ create_grid <- function(x = NULL,
 
   ## Return
   res <- .add_class(res, "admove_grid")
-  res <- add_sref(res, sref)
-
-  if (!is.null(units0) && units0 != units) {
-    res <- scale_sref(res, units = units0)
-  } else if (!is.null(crs_scale0) && crs_scale0 != crs_scale) {
-    res <- scale_sref(res, scale = crs_scale0)
-  }
-
-
-  ## if (!is.null(crs_scale0) && crs_scale0 != crs_scale(res)) {
-  ##     res <- change_units(res, crs_scale)
-  ## } else if (!is.null(units0) && units0 != units(res)) {
-  ##   crs_scale <- try(guess_crs_scale(crs(res), units0), silent = TRUE)
-  ##   if(!inherits(crs_scale, "try-error")) {
-  ##     res <- change_units(res, crs_scale)
-  ##   } else if (verbose) message("Couldn't change the units.")
-  ## }
+  res <- add_sref(res, sref, verbose = FALSE)
 
   if (plot) plot(res, plot_land = plot_land, auto_layout = auto_layout)
 
@@ -587,10 +620,7 @@ summarise_grid <- function(object, ...) {
   dims <- dim.admove_grid(grid)
   n_na <- sum(is.na(grid$celltable))
 
-  units <- try(units_space(grid), silent = TRUE)
-  if (is.null(units) || is.na(units) || units == "" || inherits(units, "try-error")) units <- "not specified"
-
-  labw <- 10
+  labw <- 14
 
   cat("<admove_grid>\n")
   cat(sprintf(paste0("  %-", labw, "s %s\n"), "cells:",
@@ -606,8 +636,16 @@ summarise_grid <- function(object, ...) {
               paste0("[",bb[3], ", ", bb[4],"]")))
   cat(sprintf(paste0("  %-", labw, "s %s\n"), "NAs:",
               n_na))
-  cat(sprintf(paste0("  %-", labw, "s %s\n"), "units:",
-              units))
+
+  ## crs and stored units are two different things; .format_sref_short() shows
+  ## both plus the factor linking them
+  spinfo <- try(sref(grid), silent = TRUE)
+  if (inherits(spinfo, "admove_sref")) {
+    cat(.format_sref_short(spinfo, labw = labw), sep = "\n")
+    cat("\n")
+  } else {
+    cat(sprintf(paste0("  %-", labw, "s %s\n"), "crs:", "not specified"))
+  }
 
   invisible(grid)
 }
@@ -633,10 +671,16 @@ summarise_grid <- function(object, ...) {
 ##'   background.
 ##' @param auto_layout Logical; if \code{TRUE}, graphical parameters are set
 ##'   automatically and restored on exit.
-##' @param xlab Label for the x-axis.
-##' @param ylab Label for the y-axis.
+##' @param xlab Label for the x-axis. If `NULL` (default), `"x"` with the
+##'   spatial units in brackets, e.g. `"x [km]"` (`"lon [°]"` for degrees).
+##' @param ylab Label for the y-axis. If `NULL` (default), `"y"` with the
+##'   spatial units in brackets, e.g. `"y [km]"` (`"lat [°]"` for degrees).
 ##' @param bg Optional background colour for the plotting device.
-##' @param ... Additional arguments passed to [plot()].
+##' @param xlim Optional x-axis limits. If `NULL` (default), the extent of the
+##'   grid.
+##' @param ylim Optional y-axis limits. If `NULL` (default), the extent of the
+##'   grid.
+##' @param ... Additional arguments passed to [base::plot()].
 ##'
 ##' @return
 ##' Invisibly returns \code{NULL}. The function is called for its plotting side
@@ -654,10 +698,16 @@ plot_grid <- function(x,
                       plot_land = FALSE,
                       plot_bg = TRUE,
                       auto_layout = TRUE,
-                      xlab = "x",
-                      ylab = "y",
+                      xlab = NULL,
+                      ylab = NULL,
                       bg = NULL,
+                      xlim = NULL,
+                      ylim = NULL,
                       ...) {
+
+  map_labs <- .map_labs(x)
+  if (is.null(xlab)) xlab <- map_labs[1]
+  if (is.null(ylab)) ylab <- map_labs[2]
 
   if(inherits(x, "admove_sim") || inherits(x, "admove_data")){
     grid <- x$grid
@@ -668,8 +718,8 @@ plot_grid <- function(x,
   }
 
   bb <- bbox_grid(grid)
-  xlims <- bb[1:2]
-  ylims <- bb[3:4]
+  xlims <- if (is.null(xlim)) bb[1:2] else xlim
+  ylims <- if (is.null(ylim)) bb[3:4] else ylim
 
   if(auto_layout){
     opar <- par(no.readonly = TRUE)
@@ -692,6 +742,7 @@ plot_grid <- function(x,
   ##     usr <- par("usr")
   ##     rect(usr[1], usr[3], usr[2], usr[4], col = bg, border = NA)
   ## }
+  lg <- if (isTRUE(plot_land)) .land_under(sref(grid))
   c0 <- grid$celltable
   c0[c0 > 0] <- 1
   if (isTRUE(plot_bg)) {
@@ -703,9 +754,7 @@ plot_grid <- function(x,
           ylim = ylims,
           add = TRUE)
   }
-  if (isTRUE(plot_land)) {
-    plot_land(sref = sref(grid))
-  }
+  .land_coast(lg)
   labs <- as.numeric(grid$celltable)
   labs <- labs[!is.na(labs)]
   if(labels) text(grid$xygrid[,1], grid$xygrid[,2], labs)
@@ -1001,4 +1050,47 @@ print.admove_grid <- function(x, ...) {
 ##' @export
 plot.admove_grid <- function(x, ...) {
   plot_grid(x, ...)
+}
+
+
+## Logical vector: which cell centres in 'xygrid' to keep for the land/water mask.
+## The centres are transformed to lon/lat (rather than projecting the land polygons
+## into the grid CRS), which avoids the antimeridian artefacts described in
+## plot_land().
+.mask_cells <- function(xygrid, sref, mask = c("water", "land")) {
+
+  mask <- match.arg(mask)
+
+  if (!requireNamespace("sf", quietly = TRUE)) {
+    stop("Package 'sf' is required for 'mask'. Please install it.")
+  }
+
+  crs <- sref$crs
+  if (is.null(crs) || all(is.na(crs))) {
+    stop("'mask' requires a CRS. Add one with add_sref(), e.g. add_sref(x, list(crs = 4326)).")
+  }
+  crs <- sf::st_crs(crs)
+  if (is.na(crs)) stop("Invalid CRS in sref; cannot apply 'mask'.")
+
+  crs_scale <- sref$crs_scale
+  if (is.null(crs_scale) || is.na(crs_scale)) crs_scale <- 1
+
+  s2_old <- suppressMessages(sf::sf_use_s2(FALSE))
+  on.exit(suppressMessages(sf::sf_use_s2(s2_old)), add = TRUE)
+
+  xy <- data.frame(x = xygrid$x / crs_scale, y = xygrid$y / crs_scale)
+  pts <- sf::st_as_sf(xy, coords = c("x", "y"), crs = crs)
+  if (!isTRUE(sf::st_is_longlat(crs))) {
+    pts <- sf::st_transform(pts, 4326)
+  }
+  ll <- sf::st_coordinates(pts)
+  ll[, 1] <- ((ll[, 1] + 180) %% 360) - 180
+  pts <- sf::st_as_sf(data.frame(x = ll[, 1], y = ll[, 2]),
+                      coords = c("x", "y"), crs = 4326)
+
+  land <- sf::st_geometry(.get_land())
+  land <- suppressMessages(sf::st_union(sf::st_make_valid(sf::st_transform(land, 4326))))
+  on_land <- suppressMessages(lengths(sf::st_intersects(pts, land)) > 0)
+
+  if (mask == "water") !on_land else on_land
 }

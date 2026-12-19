@@ -7,12 +7,13 @@
 \usage{
 plot_fit(
   x,
-  quantity = c("pref", "taxis", "advection", "pref_dif", "dif", "par"),
+  quantity = c("pref", "taxis", "transport", "pref_dif", "dif", "par"),
   plot_land = FALSE,
   auto_layout = TRUE,
-  col = .admove_cols(10),
+  col = .est_line_cols(10),
   cor_tax = NULL,
   cor_dif = NULL,
+  cor_transport = NULL,
   cor_adv = NULL,
   asp = 2,
   plot.legend = 1,
@@ -28,25 +29,33 @@ plot_fit(
 \item{quantity}{Character vector specifying which quantities to plot.
 Available options are:
 \describe{
-\item{\code{"pref"}}{Taxis habitat-preference function vs the covariate(s).}
+\item{\code{"pref"}}{Taxis habitat-preference function vs the field(s) of
+\code{conf$taxis}.}
 \item{\code{"taxis"}}{Taxis (movement direction and magnitude) in space.}
+\item{\code{"transport"}}{Transport by the flow fields plus the constant
+drift (direction and magnitude) in space, one panel per season.
+Skipped automatically when the model has none (no field in
+\code{conf$transport} and no constant drift, or every coefficient zero),
+since the whole field would be zero.}
+\item{\code{"advection"}}{Advection: taxis, transport and constant drift
+added up, one panel per season (see \code{\link[=plot_advection]{plot_advection()}}). Not drawn by
+default.}
 \item{\code{"dif"}}{Diffusion in space.}
-\item{\code{"pref_dif"}}{Diffusion as a function of the covariate(s). Only
-informative when diffusion has more than one knot (\code{nknots_dif > 1});
-with a single knot diffusion is covariate-independent and this panel is
-skipped automatically.}
+\item{\code{"pref_dif"}}{Diffusion as a function of the field(s) of
+\code{conf$diffusion}. Only informative when diffusion has more than one
+knot (\code{nknots_dif > 1}); with a single knot, or without diffusion
+fields, diffusion is constant and this panel is skipped
+automatically.}
 \item{\code{"par"}}{Estimated model parameters.}
 }
 Multiple quantities can be selected. The default includes \code{"pref_dif"}, so
 a covariate-dependent diffusion spline is shown automatically when present.
 
-For the covariate-preference quantities (\code{"pref"} and \code{"pref_dif"}), a
-covariate whose spline coefficients are all fixed in the parameter map (all
-\code{NA}, i.e. nothing estimated for it) has no fitted preference relationship
-and its panel is omitted. This is the case, for example, for the current
-covariates when advection is used, whose taxis (\code{alpha}) and diffusion
-(\code{beta}) coefficients are mapped off. If every covariate is fixed, the
-corresponding quantity contributes no panels.}
+For the preference quantities (\code{"pref"} and \code{"pref_dif"}), a field whose
+spline coefficients are all fixed in the parameter map (all \code{NA}, i.e.
+nothing estimated for it) has no fitted preference relationship and its
+panel is omitted. If every field is fixed, or the model has no field in
+that role, the quantity contributes no panels.}
 
 \item{plot_land}{Logical; if \code{TRUE}, land masses are added to spatial plots
 using \code{\link[=plot_land]{plot_land()}}. Default: \code{FALSE}.}
@@ -55,7 +64,8 @@ using \code{\link[=plot_land]{plot_land()}}. Default: \code{FALSE}.}
 restored automatically, and plots are arranged in a multi-panel layout.
 Default: \code{TRUE}.}
 
-\item{col}{Colours used in the plots. Defaults to \code{.admove_cols(10)}.}
+\item{col}{Colours used in the plots. Defaults to \code{.est_line_cols(10)}:
+black, then colours that stay visible on the estimate surfaces.}
 
 \item{cor_tax}{Optional scaling factor for taxis arrows. If \code{NULL},
 a default scaling is used internally.}
@@ -63,8 +73,8 @@ a default scaling is used internally.}
 \item{cor_dif}{Optional scaling factor for diffusion symbols. If \code{NULL},
 a default scaling is used internally.}
 
-\item{cor_adv}{Optional scaling factor for advection arrows. If \code{NULL},
-a default scaling is used internally.}
+\item{cor_transport, cor_adv}{Optional scaling factors for the transport and
+the advection arrows. If \code{NULL}, a default scaling is used internally.}
 
 \item{asp}{Positive numeric value specifying the target aspect ratio
 (columns / rows) for the plot layout. Default: \code{2}.}

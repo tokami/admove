@@ -3,23 +3,34 @@ year <- sub("-.*", "", meta$Date)
 note <- sprintf("R package version %s", meta$Version)
 
 bibentry(
-  header = "admove package and article:",
-  bibtype = "Article",
-  title = "admove: mechanistic advection-taxis-diffusion movement
-  inference from tagging data in R",
+  header = "To cite admove in publications use:",
+  bibtype = "Manual",
+  title = "admove: Estimating animal movement with advection-diffusion models",
   author = c(
       person(c("Tobias", "K."), "Mildenberger"),
       person("Mark", "Maunder"),
       person("Anders", "Nielsen")
   ),
-  journal = "XXX",
-  year = "XXX",
-  volume = "",
-  number = "",
-  pages = "",
-  doi = "",
-  url = "",
-  issn = ""
+  year = year,
+  note = note,
+  url = "https://tokami.github.io/admove/"
 )
+
+## Add the article once it is published:
+## bibentry(
+##   bibtype = "Article",
+##   title = "admove: mechanistic advection-taxis-diffusion movement
+##   inference from tagging data in R",
+##   author = c(
+##       person(c("Tobias", "K."), "Mildenberger"),
+##       person("Mark", "Maunder"),
+##       person("Anders", "Nielsen")
+##   ),
+##   journal = "",
+##   year = "",
+##   volume = "",
+##   pages = "",
+##   doi = ""
+## )
 
 citFooter("As admove is continually evolving, you may want to view the development version at https://github.com/tokami/admove")

@@ -30,16 +30,88 @@ starting values for model fitting and are intended to provide reasonable
 defaults for the selected model setup.
 
 The taxis scaling parameter \code{logKappa} is fixed during estimation (see
-\code{\link[=default_map]{default_map()}}) and therefore its initial value is its final value. Because
-\code{kappa} has units of \eqn{[\text{distance}^2 / \text{time}]}, a value of 1
-is only appropriate when coordinates are already on a unit scale. For
-projected coordinates such as UTM (metres), \code{kappa = 1} makes the taxis
-contribution negligible and renders the taxis spline coefficients
-unidentifiable. The default is therefore set to
-\code{kappa = cellsize^2 / median_dt}, which ensures that a unit covariate
-gradient over one grid-cell width produces movement of one cell width per
-median time step. Override via \verb{par$logKappa <- log(<value>)} after calling
-this function.
+\code{\link[=default_map]{default_map()}}) and therefore its initial value is its final value. This is
+not a restriction: the likelihood depends on the taxis only through
+\code{kappa * grad(h)}, and \code{h} is linear in \code{alpha}, so \code{kappa * alpha} is the
+only identifiable combination. \code{kappa} is therefore a pure scale factor, and
+its only job is to put \code{alpha} on an \eqn{O(1)} scale so that the objective
+is well conditioned. It cannot change the fitted movement field.
+
+Because \code{kappa} has units of \eqn{[\text{distance}^2 / \text{time}]}, a
+value of 1 is only appropriate when coordinates are already on a unit scale.
+The default instead balances the information the data carry about \code{alpha}
+against that about the diffusion. A unit change of one \code{alpha} coefficient
+changes the preference slope by about \eqn{1/\Delta k}, with \eqn{\Delta k}
+the spacing of the taxis knots, and so shifts the predicted position by
+\eqn{\kappa G T / \Delta k} over a time \eqn{T}, with \eqn{G} the covariate
+gradient. Against the diffusive spread \eqn{2 D T} per axis, that carries
+information \eqn{(\kappa G / \Delta k)^2 T / (2 D)}, while the log
+diffusion carries information of order one per step. Equating the two gives
+
+\deqn{\kappa = \Delta k \sqrt{2 D_0 / T} / G,}
+
+where \eqn{T} is the median time between successive observations, \eqn{D_0}
+the diffusion starting value (see below), and \eqn{G} the root mean square
+gradient at the tag positions (the information adds up \eqn{G^2}, so a few
+steep-gradient positions count for more than the median suggests). Without
+taxis knots, \eqn{\Delta k} falls back to the tag-sampled covariate range.
+Per field the values are reduced by their median across the fields of
+\code{conf$taxis}; covariates in the diffusion only and flow fields do not enter
+\code{kappa}. Only the tag types enabled in \code{conf} contribute, since
+\code{dat$tags} may still carry types that \code{conf} switches off.
+
+\eqn{D_0} and \eqn{T} are computed \strong{per tag type} and the resulting
+\eqn{\kappa_{type}} combined by their geometric mean, rather than pooling all
+steps into one median. Tag types differ in their step scale by construction
+-- a mark-recapture tag contributes one net displacement over months, a
+data-storage tag hundreds of daily increments -- so a median over the pooled
+steps takes \eqn{T} from whichever type has more steps and \eqn{D_0} from
+the mixture, and can land outside the range of the per-type values. The
+geometric mean is the natural average for a multiplicative scale factor and
+always lies between them.
+
+The diffusion coefficients \code{beta} start at a flat diffusion
+\eqn{D_0 = \mathrm{median}(d^2 / \Delta t) / (4 \log 2)}, from the
+displacements \eqn{d} over the times \eqn{\Delta t} between successive
+observations: under the model \eqn{d^2 / \Delta t} is exponential with mean
+\eqn{4 D}. Drift and observation error bias it upwards. Starting at
+\eqn{D = 1} in data units instead can leave the optimizer stuck orders of
+magnitude away from the fitted diffusion, in particular when coordinates are
+in km or m. When most displacements are zero (tags recaptured where they
+were released, positions on a lattice) the median is zero, and the
+pure-diffusion estimate \eqn{\sum d^2 / (4 \sum \Delta t)} is used
+instead; when no tag moved at all, \eqn{h^2 / (4 \Delta t)} with \eqn{h}
+the smallest grid cell side and \eqn{\Delta t} the median time step.
+
+The observation standard deviations \code{logSdO} start at half the smallest
+grid cell side, a scale that follows the units of the data.
+
+If the quantities above cannot be computed (no covariates, no tags, or a
+covariate with no spatial variation), the function falls back to the earlier
+rule \code{kappa = cellsize^2 / median_dt} and, failing that, to \code{kappa = 1}.
+
+Override via \verb{par$logKappa <- log(<value>)} after calling this function.
+The value does not change the likelihood, but it does change the path of the
+optimizer: when the objective has several local optima in \code{alpha}, fits with
+different \code{kappa} can end in different ones. Compare their objective values
+rather than taking either at face value.
+
+The spline coefficients follow the roles of the fields in \code{conf} (see
+\code{\link[=default_conf]{default_conf()}}): \code{alpha} is an array \verb{[knot, field, season]} with one
+column per field of \code{conf$taxis}, in that order, and is absent without
+taxis fields; \code{beta} likewise has one column per field of
+\code{conf$diffusion}, or a single coefficient (a constant diffusion) when
+\code{conf$diffusion} is empty. Build the parameters after setting the roles.
+
+The transport and the constant drift, the parts of the advection besides
+the taxis, have two parameters. \code{gamma} is an array
+\verb{[direction (x, y), field, season]} of entrainment coefficients, one set per
+field of \code{conf$transport} (see \code{\link[=prep_flow]{prep_flow()}}); it is absent without
+flow fields. \code{drift_const} is a \verb{2 x season} matrix with a constant
+drift (x, y) in space units per time unit. Both start at 0, the model being
+linear in them. With \code{conf$transport_gamma = "shared"} \code{\link[=default_map]{default_map()}} ties the x
+and y rows of \code{gamma} together; \code{drift_const} is only estimated when
+\code{conf$drift_const} is \code{TRUE}.
 }
 \examples{
 par <- with(skjepo$sim, default_par(dat, conf))

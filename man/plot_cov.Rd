@@ -14,12 +14,19 @@ plot_cov(
   labels = TRUE,
   plot_land = FALSE,
   auto_layout = TRUE,
-  xlab = "x",
-  ylab = "y",
+  xlab = NULL,
+  ylab = NULL,
   bg = NULL,
   plot_contour = TRUE,
   xlim = NULL,
   ylim = NULL,
+  col = hcl.colors(100, "viridis"),
+  zlim = NULL,
+  legend = NULL,
+  scale = c("shared", "panel"),
+  titles = NULL,
+  land_col = grey(0.85),
+  land_border = grey(0.5),
   ...
 )
 
@@ -36,8 +43,11 @@ A scalar selects one covariate and plots all its time steps. A vector
 selects multiple covariates and produces one panel per element (showing
 the first time step, or the first element of \code{select}). Default: \code{1}.}
 
-\item{select}{Optional vector of time-step indices to plot. Default:
-\code{NULL}, in which case all time steps are plotted.}
+\item{select}{Optional vector of time-step indices to plot, i.e. indices of
+the covariate's time slices (not model times). Default: \code{NULL}, in which
+case all time steps are plotted. To plot the slices covering given model
+times, e.g. the prediction times of a fit, match them to the slice start
+times with \code{\link[=findInterval]{findInterval()}} (see Examples).}
 
 \item{main}{Main title of the plot. Default: \code{"Covariate fields"}.}
 
@@ -50,9 +60,11 @@ the first time step, or the first element of \code{select}). Default: \code{1}.}
 \item{auto_layout}{Logical; if \code{TRUE}, plotting parameters are set
 automatically and restored afterwards. Default: \code{TRUE}.}
 
-\item{xlab}{Label for the x-axis. Default: \code{"x"}.}
+\item{xlab}{Label for the x-axis. If \code{NULL} (default), \code{"x"} with the
+spatial units in brackets, e.g. \code{"x [km]"} (\code{"lon [°]"} for degrees).}
 
-\item{ylab}{Label for the y-axis. Default: \code{"y"}.}
+\item{ylab}{Label for the y-axis. If \code{NULL} (default), \code{"y"} with the
+spatial units in brackets, e.g. \code{"y [km]"} (\code{"lat [°]"} for degrees).}
 
 \item{bg}{Optional background colour for the plot. Default: \code{NULL}.}
 
@@ -63,7 +75,39 @@ automatically and restored afterwards. Default: \code{TRUE}.}
 
 \item{ylim}{ylim}
 
-\item{...}{Additional graphical arguments passed to \code{\link[=plot]{plot()}}.}
+\item{col}{Colour palette for the covariate values. Default:
+\code{hcl.colors(100, "viridis")}.}
+
+\item{zlim}{Optional numeric range of values mapped onto \code{col}, used for all
+panels (implies \code{scale = "shared"}). Default: \code{NULL}, in which case the
+range over all plotted time steps of a covariate is used (see \code{scale}).
+With several covariates (\code{i} a vector), each covariate gets its own scale.}
+
+\item{legend}{Logical; if \code{TRUE}, a colour bar is drawn (see \code{scale}).
+Default: \code{NULL}, which means \code{TRUE} when \code{auto_layout = TRUE} and \code{FALSE}
+otherwise (when the caller controls the margins, there may be no room for
+the bar).}
+
+\item{scale}{Colour scale when several time steps of one covariate are
+plotted: \code{"shared"} (default), one range for all panels and a single
+colour bar to the right of the figure; \code{"panel"}, each time step coloured
+over its own range with its own colour bar, e.g. to see the spatial
+pattern within each month rather than the seasonal change. Several
+covariates (\code{i} a vector) always get one scale and bar each.}
+
+\item{titles}{Optional character vector of panel titles, one per panel.
+Default: \code{NULL}, in which case covariate names (or \code{"Covariate i"}) are
+used for several covariates and the start time of each slice for several
+time steps, as a date at the resolution of the time units (e.g.
+\code{"Jan 2007"} for monthly units; \code{"t = 48"} if the time reference has no
+origin); a single panel gets no title.}
+
+\item{land_col}{Fill colour for land. Default: \code{grey(0.85)} (opaque, so
+covariate colours do not show through).}
+
+\item{land_border}{Border colour for land. Default: \code{grey(0.5)}.}
+
+\item{...}{Additional graphical arguments passed to \code{\link[base:plot]{base::plot()}}.}
 }
 \value{
 Invisibly returns \code{NULL}.
@@ -73,8 +117,8 @@ Invisibly returns \code{NULL}.
 object or in a higher-level \emph{admove} object that contains covariate
 data.
 
-Each time slice is plotted as a separate panel, optionally with contour
-lines and land added to the plot.
+Each time slice is plotted as a separate panel, optionally with a colour
+bar, contour lines, and land added to the plot.
 }
 \details{
 The function uses the x and y dimension names, if present, as plotting
@@ -84,5 +128,11 @@ with \code{\link[graphics:contour]{graphics::contour()}}.
 }
 \examples{
 plot_cov(skjepo$cov)
+
+\dontrun{
+## covariate slices covering the prediction times of a fit
+tt <- as.numeric(dimnames(fit$dat$cov[[1]])[[3]])
+plot_cov(fit, 1, select = findInterval(fit$dat$pred$time, tt))
+}
 
 }

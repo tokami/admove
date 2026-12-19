@@ -7,14 +7,15 @@
 plot_compare_one(
   fit,
   ...,
-  quantity = c("pref", "taxis", "advection", "pref_dif", "dif", "par"),
+  quantity = c("pref", "taxis", "transport", "advection", "pref_dif", "dif", "par"),
   plot_land = FALSE,
   auto_layout = TRUE,
   asp = 2,
-  col = .admove_cols(10),
+  col = .est_line_cols(10),
   lty = 1:10,
   cor_tax = NULL,
   cor_dif = NULL,
+  cor_transport = NULL,
   cor_adv = NULL,
   plot.legend = 1,
   panel_lab = NULL,
@@ -33,6 +34,11 @@ Currently implemented options are:
 \itemize{
 \item \code{"pref"} for habitat preference functions,
 \item \code{"taxis"} for taxis,
+\item \code{"transport"} for transport by the flow fields plus the constant
+drift,
+\item \code{"advection"} for the advection (taxis, transport and constant
+drift; see \code{\link[=plot_advection]{plot_advection()}}),
+\item \code{"pref_dif"} for the diffusion as a function of the covariates,
 \item \code{"dif"} for diffusion, and
 \item \code{"par"} for parameter estimates.
 }}
@@ -47,22 +53,23 @@ Default: \code{TRUE}.}
 (columns / rows) of the plot arrangement. Default: \code{2}.}
 
 \item{col}{Vector of colours used for the different objects being compared.
-By default, colours are taken from \code{.admove_cols(10)}.}
+By default, colours are taken from \code{.est_line_cols(10)}, starting
+with black.}
 
 \item{lty}{Vector of line types used for the different objects being
 compared. Default: \code{1:10}.}
 
 \item{cor_tax}{Optional scaling factor for taxis arrows. If \code{NULL}
-(default), the longest arrow is automatically scaled to one grid cell
-width.}
+(default), the longest arrow over all objects and panels is scaled to
+one grid cell width, so that arrow lengths compare.}
 
 \item{cor_dif}{Optional scaling factor for diffusion symbols. If \code{NULL}
 (default), the largest circle is automatically scaled to one grid cell
 width.}
 
-\item{cor_adv}{Optional scaling factor for advection arrows. If \code{NULL}
-(default), the longest arrow is automatically scaled to one grid cell
-width.}
+\item{cor_transport, cor_adv}{Optional scaling factors for the transport
+and the advection arrows. If \code{NULL} (default), the longest arrow over
+all objects and panels is scaled to one grid cell width.}
 
 \item{plot.legend}{Logical or integer indicating whether, or which, legend
 should be plotted. Default: \code{1}.}
@@ -91,8 +98,10 @@ objects or as a list of such objects.
 }
 \details{
 For \code{quantity = "pref"}, habitat preference curves are overlaid in a single
-panel. For \code{quantity = "taxis"} and \code{quantity = "dif"}, spatial movement
-components are compared on the prediction grid. For \code{quantity = "par"},
+panel. For \code{"taxis"}, \code{"transport"}, \code{"advection"} and \code{"dif"}, spatial
+movement components are compared on the prediction grid; objects without
+the component are left out, and seasonal panels follow the first object
+that has it. For \code{quantity = "par"},
 fitted parameter estimates are shown, with confidence intervals for fitted
 \code{admove} objects where available.
 

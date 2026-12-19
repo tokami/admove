@@ -49,11 +49,12 @@ dimension.}
 \item{date_decimal}{Logical; if \code{TRUE}, interpret time labels as decimal
 years and convert them to model time. Default: \code{FALSE}.}
 
-\item{date_format}{Optional character string passed to \code{\link[=as.Date]{as.Date()}} to parse
-character time labels. Default: \code{NULL}.}
+\item{date_format}{Optional format string (see \code{\link[=strptime]{strptime()}}) to parse
+character time labels, e.g. \code{"\%Y-\%m-\%d \%H:\%M"}. The time of day is kept.
+Default: \code{NULL}.}
 
-\item{date_origin}{Optional origin passed to \code{\link[=as.Date]{as.Date()}} when time labels are
-stored numerically. Default: \code{NULL}.}
+\item{date_origin}{Optional origin when time labels are stored numerically
+as (possibly fractional) days since \code{date_origin}. Default: \code{NULL}.}
 
 \item{tz}{Time zone used when converting dates. Default: \code{"UTC"}.}
 
@@ -92,6 +93,7 @@ object of class \code{admove_cov}, stored as a 3D array with dimensions
 corresponding to x, y, and time. When \code{layers = "covariates"} and
 the input has multiple layers, a named list of class \code{admove_cov_list} with
 one \code{admove_cov} element per layer, ready to pass directly to \code{\link[=setup_data]{setup_data()}}.
+A \code{data.frame} always gives such a list, also with a single covariate column.
 }
 \description{
 \code{prep_cov()} converts covariate data into the standard array-based format

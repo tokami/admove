@@ -9,10 +9,9 @@ A list with:
 \describe{
 \item{sim}{The complete simulated data set of class \code{admove_sim}}
 \item{grid}{The simulation grid of class \code{admove_grid}}
-\item{cov}{The covariance fields of class \code{admove_cov}}
+\item{cov}{The covariate fields of class \code{admove_cov}}
 \item{ctags}{Simulated mark-recapture tags}
 \item{dtags}{Simulated data-storage tags}
-\item{fit}{Fitted admove object of class \code{admove}}
 }
 }
 \source{

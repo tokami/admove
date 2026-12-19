@@ -15,8 +15,9 @@ default_map(dat, conf, par)
 \code{\link[=default_par]{default_par()}}.}
 }
 \value{
-A named list of factors with elements \code{alpha}, \code{logKappa}, \code{beta}, \code{gamma},
-and \code{logSdO}. Entries with \code{NA} are fixed, while equal factor levels are
+A named list of factors with elements \code{alpha} (with taxis fields),
+\code{logKappa}, \code{beta}, \code{gamma} (with flow fields), \code{drift_const} and
+\code{logSdO}. Entries with \code{NA} are fixed, while equal factor levels are
 estimated as the same parameter.
 }
 \description{
@@ -27,19 +28,47 @@ structure as the model parameter list and is intended to be passed to
 
 By default:
 \itemize{
-\item taxis spline coefficients (\code{alpha}) are mapped using
+\item taxis spline coefficients (\code{alpha}, one column per field in
+\code{conf$taxis}, absent without taxis fields) are mapped using
 \code{.make_alpha_map()}, with the first row fixed and remaining coefficients
-estimated independently;
+estimated independently for each season;
 \item the taxis scaling parameter (\code{logKappa}) is fixed;
-\item diffusion spline coefficients (\code{beta}) are mapped using
-\code{.make_beta_map()};
-\item advection coefficients (\code{gamma}) are either fixed or, if advection is
-enabled, coupled between the \(x\)- and \(y\)-directions within each
-covariate;
+\item diffusion spline coefficients (\code{beta}, one column per field in
+\code{conf$diffusion}, or a single constant without diffusion fields) are
+mapped using
+\code{.make_beta_map()} and are \strong{coupled across seasons}, so diffusion is
+constant over the seasonal cycle unless \code{conf$seasonal_dif} is \code{TRUE};
+\item transport coefficients (\code{gamma}, one per field in \code{conf$transport},
+see \code{\link[=prep_flow]{prep_flow()}}): one estimated coefficient per field and transport
+season,
+shared by the \(x\)- and \(y\)-components (\code{conf$transport_gamma = "shared"}), or one per component (\code{"xy"});
+\item the constant drift (\code{drift_const}) is estimated, separately in \(x\)
+and \(y\) and per transport season, only when \code{conf$drift_const} is
+\code{TRUE}, and fixed otherwise;
 \item observation-error parameters (\code{logSdO}) are fixed unless estimation
-is enabled for the corresponding tag type, in which case \(x\)- and
-\(y\)-direction standard deviations are coupled by default.
+is enabled for the corresponding tag type via \code{conf$obs_var_type}, in
+which case \(x\)- and \(y\)-direction standard deviations are coupled by
+default. All three tag types are supported, mark-recapture tags
+included.
 }
+
+Seasonality is opt-in per model component. Setting \code{conf$seasonal_spline}
+gives \code{alpha} and \code{beta} a seasonal third dimension, but only the taxis
+coefficients are estimated season by season. The seasons of the transport
+coefficients (and of the constant drift) are set separately by \code{conf$n_seasons_transport}. Diffusion
+is a second-moment quantity: estimating it separately per season divides the
+information available per season and is easily traded off against a seasonal
+taxis acting on the same field. Set \code{conf$seasonal_dif <- TRUE} to
+estimate season-specific diffusion instead. That frees the diffusion
+intercept (\code{beta[1, 1, ]}, the overall diffusion level) as well as the
+covariate-dependent coefficients, so it also has an effect when diffusion is
+a single estimated constant.
+
+Because the seasonal dimension is shared by the fields of a role but each
+field is indexed through its own \code{dat$time_spline[[i]]}, a field with
+fewer breaks than the maximum never evaluates its trailing slices. Those
+coefficients are fixed rather than estimated, since they would otherwise be
+free parameters that do not enter the likelihood.
 }
 \examples{
 map <- with(skjepo$sim, default_map(dat, conf, par))

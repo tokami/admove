@@ -25,7 +25,8 @@ The result is a list of length \code{nt = length(fit$dat$pred$time) - 1},
 one sparse generator per prediction time slice. Element \code{t} is an
 \code{nc x nc} sparse matrix (\code{Matrix} \code{"dgCMatrix"}, where
 \code{nc} is the number of grid cells) holding the generator \eqn{Q_t}
-evaluated from the diffusion, taxis, and (optionally) advection fields at
+evaluated from the diffusion, taxis and (optionally) transport and constant
+drift at
 prediction time \code{t}. A sparse representation is used because each row
 has at most five non-zero entries (the cell itself plus its four
 neighbours), so storage is \eqn{O(nc)} rather than \eqn{O(nc^2)}; this
@@ -41,9 +42,9 @@ obtain the movement (transition) probability matrix over a time step
 \code{Matrix::expm(mstar[[t]] * dt)}.
 
 The generator is assembled exactly as in the likelihood (\code{\link[=nll]{nll()}}): diffusion
-contributes \code{D / next_dist^2} to each neighbour, while taxis and
-advection are added with the same upwind scheme via \code{fill_inst_mat()} (so
-off-diagonal rates are guaranteed non-negative). The only difference from
+contributes \code{D / next_dist^2} to each neighbour, while taxis,
+transport and the constant drift are added with the same drift scheme (\code{conf$drift_scheme})
+via \code{fill_inst_mat()}. The only difference from
 \code{nll()} is that the prediction time step \code{dt} is \emph{not} folded
 in, leaving a pure per-time-unit generator. The taxis drift velocity is
 \eqn{\kappa \nabla h} (already stored, with \eqn{\kappa} folded in, as
@@ -51,6 +52,6 @@ in, leaving a pure per-time-unit generator. The taxis drift velocity is
 coefficient.
 }
 \seealso{
-\code{\link[=add_predictions]{add_predictions()}}, \code{\link[=add_tag_dist]{add_tag_dist()}}
+\code{\link[=add_predictions]{add_predictions()}}, \code{\link[=release_predictions]{release_predictions()}}
 }
 \keyword{internal}

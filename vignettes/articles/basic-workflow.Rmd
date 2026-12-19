@@ -1,0 +1,183 @@
+---
+title: "Basic workflow with both engines"
+description: "A minimal simulate-and-fit example with both estimation engines (KF and CTMC)."
+---
+
+```{r ReaddataLoadLibraries, message=FALSE, include=FALSE, echo=FALSE}
+knitr::opts_chunk$set(echo = TRUE,
+                      cache = FALSE,
+                      warning = FALSE,
+                      eval = TRUE,
+                      error = FALSE,
+                      message = FALSE,
+                      include = TRUE,
+                      collapse = TRUE,
+                      comment = "#>",
+                      fig.show = "hold",
+                      fig.width = 8,
+                      fig.height = 7,
+                      dev = "png",
+                      dev.args = list(bg = "white"))
+
+knitr::knit_hooks$set(
+  plot = function(x, options) {
+    paste0(
+      "<div style='background:white; padding:0.5rem; display:inline-block;'>",
+      knitr::hook_plot_html(x, options),
+      "</div>"
+    )
+  }
+)
+
+oldpar <- par(no.readonly = TRUE)
+par(bg = "white")
+```
+
+This article shows a minimal **admove** workflow: simulate tagging data from a
+simple advection--diffusion model with taxis, fit the model with both estimation
+engines, the Kalman filter (KF) and the continuous-time Markov chain (CTMC),
+and compare the estimates with the true values. It also shows how the CTMC
+estimates depend on the resolution of its grid, and how to check this. The
+example accompanies the **admove** paper.
+
+The fits with the finest CTMC grid at the end take a few minutes.
+
+```{r}
+library(admove)
+```
+
+
+## Simulate data
+
+`sim_data()` simulates everything needed to fit a model:
+
+```{r sim, fig.height = 7}
+set.seed(1)
+sim <- sim_data()
+plot(sim)
+```
+
+By default, it simulates a covariate field on a 10 x 10 grid on the unit
+square and a habitat preference function with a maximum at intermediate
+covariate values. Together, they define the taxis, i.e. directed movement
+along the spatial gradient of the preference. Diffusion is constant, and there
+are 100 mark--recapture tags and 10 data-storage tags with observation error.
+The setup could reflect, for example, a tagged fish population responding to a
+spatial gradient in an oceanographic field.
+
+The returned object holds the data (`sim$dat`), the settings (`sim$conf`),
+starting values for the fit (`sim$par`) and the true parameters used for the
+simulation (`sim$par_true`). Estimates should be compared with `sim$par_true`.
+
+
+## Fit both engines
+
+The simulated object can be passed to `admove()` directly, and the engine is
+chosen with one argument:
+
+```{r fit}
+time_kf <- system.time(fit_kf <- admove(sim))                     ## KF
+time_ctmc <- system.time(fit_ctmc <- admove(sim, engine = "ctmc"))  ## CTMC
+```
+
+```{r summary}
+summary(fit_kf)
+summary(fit_ctmc)
+```
+
+Only two preference parameters are estimated: the preference at the first
+knot is fixed, because only differences in preference, and thus the gradient
+of the preference function, affect taxis.
+
+In this example, the drift changes little over the distance an animal moves
+between observations, so the Gaussian approximation of the KF holds for both
+tag types, and the KF recovers the preference and the diffusion rate $D$
+closely.
+
+The CTMC, fitted on the 10 x 10 grid of the simulation, overestimates $D$. With
+cells of width 0.1, the cells are large relative to the distance an animal
+diffuses between observations. Assigning the continuously simulated release
+and observation positions to cells adds a variance of about $h^2/12$ per axis
+(for a cell width $h$), which the model attributes to diffusion. The bias is
+proportional to $h^2/D$, so it shrinks quickly as the grid is refined.
+
+
+## Refit the CTMC on finer grids
+
+Refitting the CTMC on finer grids, with the same covariate field and tags,
+shows how sensitive the estimates are to the grid. This check is recommended
+whenever the CTMC is used:
+
+```{r fine}
+fit_ctmc_fine <- function(cellsize) {
+  grid <- create_grid(xrange = c(0, 1), yrange = c(0, 1), cellsize = cellsize)
+  dat <- setup_data(grid = grid, fields = sim$dat$cov, tags = sim$dat$tags,
+                    knots_tax = sim$dat$knots_tax,
+                    knots_dif = sim$dat$knots_dif)
+  conf <- sim$conf
+  conf$engine <- "ctmc"
+  admove(dat, conf, sim$par, default_map(dat, conf, sim$par))
+}
+time_ctmc_05 <- system.time(fit_ctmc_05 <- fit_ctmc_fine(0.05))     ## 20 x 20 cells
+time_ctmc_025 <- system.time(fit_ctmc_025 <- fit_ctmc_fine(0.025))  ## 40 x 40 cells
+```
+
+The knots of the preference function are taken from the simulation
+(`knots_tax`, `knots_dif`), so that all fits estimate the preference at the
+same covariate values and can be compared directly.
+
+```{r compare_table}
+fits <- list(KF = fit_kf,
+             "CTMC 0.1" = fit_ctmc,
+             "CTMC 0.05" = fit_ctmc_05,
+             "CTMC 0.025" = fit_ctmc_025)
+truth <- sim$par_true
+res <- data.frame(
+  fit = names(fits),
+  alpha2 = sapply(fits, function(f) f$pl$alpha[2]),
+  alpha3 = sapply(fits, function(f) f$pl$alpha[3]),
+  D_rel = sapply(fits, function(f) exp(f$pl$beta[1]) / exp(truth$beta[1])),
+  minutes = sapply(list(time_kf, time_ctmc, time_ctmc_05, time_ctmc_025),
+                   function(t) t[["elapsed"]]) / 60,
+  row.names = NULL)
+res <- rbind(data.frame(fit = "true", alpha2 = truth$alpha[2],
+                        alpha3 = truth$alpha[3], D_rel = 1, minutes = NA),
+             res)
+knitr::kable(res, digits = 3,
+             col.names = c("Fit", "alpha 2", "alpha 3", "D / true D", "Minutes"))
+```
+
+Halving the cell width reduces the overestimation of $D$ about three- to
+fourfold,
+while the run time increases steeply: the number of cells grows with the
+square of the resolution, and so does the number of terms needed for the
+matrix exponential per time step. The KF does not depend on the grid.
+
+A guide for the choice of the grid: the cell width should be small compared
+with the distance an animal diffuses between consecutive observations,
+$\sqrt{2 D \Delta t}$, so data with short times between observations need
+finer grids than data with long times at liberty.
+
+
+## Compare the estimates with the truth
+
+`plot_compare()` overlays the true and estimated preference function, taxis,
+diffusion and parameters:
+
+```{r plot_compare, fig.height = 8}
+plot_compare(list(Sim = sim, KF = fit_kf, CTMC = fit_ctmc_025))
+```
+
+Shaded polygons and error bars show 95% confidence intervals.
+
+
+## Where the KF approximation fails
+
+Here, both engines recover the movement once the CTMC grid is fine enough. The
+KF approximation breaks down when the predicted distribution of a tag becomes
+wide compared with the scale over which the drift changes, i.e. for long
+times between observations in curved drift fields (near attractors of the
+preference, on patchy covariate fields, or in sheared currents). Where both
+engines are feasible, fitting both and comparing the estimates is a useful
+check. The North Sea example in the paper, based on the `northsea` data set,
+shows such a case.

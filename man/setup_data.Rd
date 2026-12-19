@@ -6,11 +6,17 @@
 \usage{
 setup_data(
   grid = NULL,
-  cov = NULL,
+  fields = NULL,
   tags = NULL,
+  seasonal_fields = FALSE,
+  effort = NULL,
   trange = NULL,
   knots_tax = NULL,
   knots_dif = NULL,
+  n_knots_tax = 3,
+  n_knots_dif = 1,
+  knots_from = c("tags", "fields"),
+  fill_na = 0,
   sref = NULL,
   tref = NULL,
   transform_sref = FALSE,
@@ -23,23 +29,74 @@ setup_data(
 returned by \code{\link[=create_grid]{create_grid()}}. A grid is required for some model engines and
 for spatial prediction and plotting.}
 
-\item{cov}{Optional covariate object or list of covariates. Covariates are
-typically prepared with \code{\link[=prep_cov]{prep_cov()}}. If a single covariate is supplied,
-it is coerced internally to a list.}
+\item{fields}{Optional named list of the environmental fields the model
+can use: covariates (scalar fields) such as temperature, prepared with
+\code{\link[=prep_cov]{prep_cov()}}, and flow fields (vector fields) such as ocean currents,
+prepared with \code{\link[=prep_flow]{prep_flow()}}. An \code{admove_cov_list} with several covariates
+is taken apart into its
+members, and a single field may be given on its own. The names identify
+the fields in the configuration, which assigns them their roles (see
+\code{\link[=default_conf]{default_conf()}}): by default every covariate enters taxis and diffusion,
+and every flow field the transport. Unnamed fields are called
+\code{field1}, \code{field2}, ... by their position. Fields with physical units
+(see \code{\link[=prep_flow]{prep_flow()}}) are converted into model units along the grid axes
+once the spatial and temporal references are harmonised.}
 
 \item{tags}{Optional tag data, typically as returned by one or more of
-\code{\link[=prep_ctags]{prep_ctags()}}, \code{\link[=prep_dtags]{prep_dtags()}}, or \code{\link[=prep_stags]{prep_stags()}}.}
+\code{\link[=prep_ctags]{prep_ctags()}}, \code{\link[=prep_dtags]{prep_dtags()}}, or \code{\link[=prep_stags]{prep_stags()}}. Several tag objects can
+be supplied combined with \code{c(dtags, ctags)} or as a list,
+\code{list(dtags, ctags)}; both are merged with \code{\link[=combine_tags]{combine_tags()}}.}
+
+\item{seasonal_fields}{Logical: whether a field repeats every seasonal
+period, as a climatology does (e.g. twelve monthly layers of long-term
+means with \code{period = 12}). One value for all fields, one per field in the
+order of \code{fields}, or a named vector for some of them (the others are
+\code{FALSE}). Tag and model times are then wrapped into the cycle
+(\code{t \%\% period}) before a slice of the field is chosen, both here
+(default knots, removal of tag positions on missing values) and in the
+likelihood. Requires a seasonal period in the time reference (see
+\code{\link[=create_tref]{create_tref()}}). Default \code{FALSE}: times beyond the last slice use the
+last slice.}
+
+\item{effort}{Experimental (requires \code{options(admove.experimental = TRUE)}); leave at \code{NULL}.}
 
 \item{trange}{Optional numeric vector of length two giving the model time
 range. If \code{NULL}, the time range is inferred from available tags and
-covariates.}
+fields.}
 
 \item{knots_tax}{Optional matrix of spline knots for the taxis preference
-functions. If \code{NULL}, default knots are chosen from covariate quantiles.}
+functions, with knots in rows and one column per covariate, in the
+order of \code{fields} (with a single covariate, a plain vector is
+accepted). Knots are kept for every covariate, whatever its role, so
+that the roles can be changed in the configuration without rebuilding the
+data. If \code{NULL}, \code{n_knots_tax} knots are placed at quantiles of the field
+(see \code{knots_from}).}
 
 \item{knots_dif}{Optional matrix of spline knots for the diffusion
-preference functions. If \code{NULL}, default knots are chosen from covariate
-quantiles.}
+preference functions, laid out like \code{knots_tax}. If \code{NULL}, \code{n_knots_dif}
+knots are placed at quantiles of the field (see \code{knots_from}).}
+
+\item{n_knots_tax}{Number of default knots per covariate for the taxis
+preference functions. Default is \code{3}. Ignored if \code{knots_tax} is supplied.}
+
+\item{n_knots_dif}{Number of default knots per covariate for the diffusion
+preference functions. Default is \code{1}, i.e. constant diffusion. Ignored if
+\code{knots_dif} is supplied.}
+
+\item{knots_from}{Where the default knots are taken from: \code{"tags"}
+(default) uses the field values at the tag observations, \code{"fields"} the
+whole field. Without tags, the field is used either way. Ignored
+for a knot matrix that is supplied.}
+
+\item{fill_na}{Number of rings of missing covariate cells to fill next to
+non-missing cells with \code{\link[=fill_cov]{fill_cov()}} before the grid and the tags are
+checked against the covariates. \code{1} fills the cells touching data, e.g.
+the coastline; \code{Inf} fills every reachable cell. \code{"grid"} fills as many
+rings as it takes to keep every grid cell, i.e. until the covariates can
+be interpolated at all grid cell centres (one ring without a grid). This
+matters when grid cells are larger than covariate cells: the centre of a
+coastal grid cell can then lie several covariate cells inland. Default
+\code{0}: no filling.}
 
 \item{sref}{Optional spatial reference to use as the target spatial
 reference for all inputs. If supplied, it should be coercible to an
@@ -61,9 +118,10 @@ harmonised to a common time reference where possible. If \code{FALSE}
 processing. Default is \code{TRUE}.}
 }
 \value{
-An object of class \code{admove_data}, containing the processed grid, covariates,
+An object of class \code{admove_data}, containing the processed grid, fields,
 tags, spline knots, prediction settings, and associated spatial and temporal
-reference information.
+reference information. The covariates are stored in \code{dat$cov} and the flow
+fields in \code{dat$flow}, each as a named list.
 }
 \description{
 Combine the main input components for an \code{admove} analysis into a single
@@ -83,9 +141,25 @@ If \code{trange} is not supplied, it is inferred from the union of tag and
 covariate time ranges. If no valid time range can be determined, a default
 range of \code{c(0, 1)} is used.
 
-If spline knots are not supplied, default knots are generated from the
-marginal covariate distributions. Taxis knots use three quantiles per
-covariate, while diffusion knots use one quantile per covariate.
+If spline knots are not supplied, default knots are placed at quantiles of
+the covariate values the tags experienced (\code{knots_from = "tags"}): each
+covariate is interpolated at the tag observations as in the likelihood, and
+each tag counts equally, however many observations it has, so a few
+archival tags do not set the knots for all tags. Knots from the whole field
+(\code{knots_from = "fields"}, or when there are no tags) often lie in parts of the
+covariate range no tag visits, where the preference function is not
+informed by the data. Use \code{\link[=cov_at_tags]{cov_at_tags()}} to inspect the values.
+
+The number of knots is \code{n_knots_tax} per covariate for taxis (default
+three: the 5\%, 50\% and 95\% quantiles) and \code{n_knots_dif} for diffusion
+(default one: the median, i.e. constant diffusion). Two knots
+are placed at the 25\% and 75\% quantiles, four at the 5\%, 30\%, 70\% and 95\%
+quantiles, and five or more evenly between the 5\% and 95\% quantiles. One
+knot gives a constant function and two knots a linear one (a natural cubic
+spline through two points is a straight line). All covariates share the
+same number of knots. The spline coefficients created by \code{\link[=default_par]{default_par()}}
+are sized from these knots, so set the number of knots here rather than
+editing \code{dat$knots_tax} or \code{dat$knots_dif} afterwards.
 
 The returned object also contains default prediction components in
 \code{dat$pred}, including:
@@ -96,7 +170,9 @@ The returned object also contains default prediction components in
 }
 
 Additional defaults used later during fitting are also stored in the output,
-including \code{eps}, \code{var_init_kf}, \code{log2steps}, \code{min_dt}, \code{dt}, and \code{p_init}.
+including \code{eps}, \code{var_init_kf}, \code{log2steps}, and \code{p_init}. The time
+step is set by \code{conf$min_dt} (see \code{\link[=default_conf]{default_conf()}}); a number assigned to
+\code{dat$min_dt} is still used when \code{conf$min_dt} is \code{"auto"}.
 }
 \examples{
 ctags <- prep_tags(
@@ -118,12 +194,23 @@ dtags <- prep_tags(
 
 grid <- create_grid(x = skjepo$grid, cellsize = c(10, 10))
 
-cov <- prep_cov(skjepo$cov)
+sst <- prep_cov(skjepo$cov)
 
 dat <- setup_data(
   grid = grid,
-  cov = cov,
+  fields = list(sst = sst),
   tags = c(dtags, ctags),
+  transform_sref = TRUE,
+  shift_tref = TRUE
+)
+
+## five taxis knots and a linear diffusion function
+dat5 <- setup_data(
+  grid = grid,
+  fields = list(sst = sst),
+  tags = c(dtags, ctags),
+  n_knots_tax = 5,
+  n_knots_dif = 2,
   transform_sref = TRUE,
   shift_tref = TRUE
 )

@@ -13,3 +13,5 @@
 ^vignettes/.*/precompute\.R$
 ^\.travis\.yml$
 data-raw
+^dev$
+^scratch$

@@ -36,3 +36,4 @@ f = \frac{\mathrm{meters\ per\ stored\ unit}}{\mathrm{meters\ per\ target\ unit}
 where meters per stored unit is derived from the CRS units and
 \code{sref$crs_scale}.
 }
+\keyword{internal}

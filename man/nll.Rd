@@ -32,3 +32,4 @@ Both engines operate on the same input data structure. The choice of engine
 is controlled via \code{conf$engine}, where \code{1} selects the Kalman filter
 and \code{2} selects the CTMC approach.
 }
+\keyword{internal}

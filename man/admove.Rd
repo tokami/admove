@@ -14,11 +14,14 @@ admove(
   lower = NULL,
   upper = NULL,
   rel_tol = 1e-10,
+  grad_tol = 0.001,
+  newton_steps = 1,
+  fd_check = TRUE,
   do_predictions = TRUE,
   do_sdreport = TRUE,
   do_report = TRUE,
-  do_tag_dist = FALSE,
   save_covariance = FALSE,
+  ad_hessian = TRUE,
   dbg = FALSE,
   control = NULL,
   verbose = TRUE,
@@ -41,21 +44,59 @@ generated from \code{dat} and \code{conf}.}
 If \code{NULL}, a default map is generated from \code{dat}, \code{conf},
 and \code{par}.}
 
-\item{engine}{Optional integer to override \code{conf$engine}. Use
-\code{1} for the Kalman filter and \code{2} for the CTMC formulation.
-If \code{NULL}, the value in \code{conf} is used.}
+\item{engine}{Optional override of \code{conf$engine}: \code{"kf"} for the
+Kalman filter or \code{"ctmc"} for the CTMC formulation (the numbers
+\code{1} and \code{2} are accepted as aliases). If \code{NULL}, the value
+in \code{conf} is used.}
 
 \item{run}{Logical; if \code{TRUE} (default), the model is optimized. If
 \code{FALSE}, only the RTMB objective object is constructed and returned.}
 
-\item{lower}{Optional lower bounds for optimization. If \code{NULL}, no
-explicit lower bounds are supplied.}
+\item{lower}{Optional lower bounds for optimization: a named list with
+one element per bounded parameter, either an array of the parameter's
+shape or a single value for all of its elements, e.g.
+\code{list(beta = log(1e-5))}. Parameters not named are unbounded. If
+several elements share one estimated value through the \code{map}, the
+tightest of their bounds applies. An estimate on a finite bound fails the
+\code{bounds} convergence check (see \code{\link[=summarise_fit]{summarise_fit()}}).}
 
-\item{upper}{Optional upper bounds for optimization. If \code{NULL}, no
-explicit upper bounds are supplied.}
+\item{upper}{Optional upper bounds for optimization, as \code{lower}.}
 
 \item{rel_tol}{Relative convergence tolerance passed to \code{\link[stats:nlminb]{stats::nlminb()}}.
-Default is \code{1e-10}.}
+Default is \code{1e-10}. \code{control$rel.tol} takes precedence.}
+
+\item{grad_tol}{Convergence tolerance on the gradient: one of the
+convergence checks passes when the largest absolute gradient component at
+the estimates is below \code{grad_tol}. Default \code{1e-3}. The
+gradient grows with the number of observations; on large data sets the
+Newton steps (\code{newton_steps}) are usually what brings it below the
+tolerance, otherwise a larger \code{grad_tol} may be needed. The maximum
+gradient component is stored in the fitted object as
+\code{max_gradient}. See \code{\link[=summarise_fit]{summarise_fit()}} for all convergence checks.}
+
+\item{newton_steps}{Maximum number of Newton steps taken from the
+\code{\link[stats:nlminb]{stats::nlminb()}} optimum before the convergence checks. Default \code{1}.
+nlminb stops on the relative change of the objective, which on a large
+objective can leave a gradient well above \code{grad_tol} at an optimum
+that is in fact well determined; a Newton step with the exact gradient
+closes that gap. A step is kept only if the Hessian is positive definite,
+the step stays within \code{lower} and \code{upper}, the largest gradient
+component decreases and the objective does not increase by more than
+\code{rel_tol} (relative). Otherwise the nlminb estimates are kept. The
+Hessian is \code{obj$he()} or, with \code{ad_hessian = FALSE},
+\code{\link[stats:optimHess]{stats::optimHess()}}. The steps taken are stored as \code{newton} in the
+fitted object. \code{0} switches the steps off.}
+
+\item{fd_check}{Logical; if \code{TRUE} (default), the AD gradient at the
+estimates is compared with a central finite-difference gradient (two
+objective evaluations per estimated parameter, step \code{1e-6}). The
+other checks read only AD derivatives at the estimates, which on a jagged
+objective describe one narrow dip: the gradient is ~0 and the Hessian
+positive definite although nearby objective values are lower, and the
+standard errors are far too small. The check fails when the two gradients
+differ by more than \code{0.01 |FD| + 0.01} in any component. The
+comparison is stored as \code{fd_gradient} in the fitted object.
+\code{FALSE} skips it (the check is then "not checked").}
 
 \item{do_predictions}{Logical; if \code{TRUE} (default), model predictions
 are computed after fitting. If \code{FALSE}, prediction-related outputs are
@@ -68,22 +109,24 @@ quantities.}
 \item{do_report}{Logical; if \code{TRUE} (default), \code{obj$report()} is
 run to extract reported RTMB quantities.}
 
-\item{do_tag_dist}{Logical; if \code{TRUE}, predicted location distributions
-are precomputed for all tags via \code{\link[=add_tag_dist]{add_tag_dist()}} and stored in
-\code{fit$tag_dist} (consumed by \code{\link[=plot_tag_dist]{plot_tag_dist()}}). Default is
-\code{FALSE}, as this is per-tag expensive and only needed for tag-location
-visualisation; it requires a prediction grid and runs after the steps
-above. Compute distributions for selected tags later with
-\code{add_tag_dist(fit, i = ...)}.}
-
 \item{save_covariance}{Logical; if \code{TRUE}, the covariance matrix from
 \code{\link[RTMB:sdreport]{RTMB::sdreport()}} is retained. This may substantially increase memory use.}
+
+\item{ad_hessian}{Logical; if \code{TRUE} (default), the exact AD Hessian
+from \code{obj$he()} is used for the uncertainty step. Forwarded to
+\code{\link[=add_sdreport]{add_sdreport()}}, where the accuracy and memory trade-off is documented:
+\code{FALSE} roughly halves the peak memory of a large fit, at the cost of
+TMB's fixed-step gradient differencing. Note that \code{...} goes to
+\code{\link[RTMB:MakeADFun]{RTMB::MakeADFun()}}, not to \code{\link[RTMB:sdreport]{RTMB::sdreport()}}, so sdreport arguments have
+to be given to \code{\link[=add_sdreport]{add_sdreport()}} directly with \code{do_sdreport = FALSE}.}
 
 \item{dbg}{Logical; if \code{TRUE}, the function is run in debugging mode.
 Default is \code{FALSE}.}
 
-\item{control}{An optional named list of control settings passed to the
-optimizer.}
+\item{control}{An optional named list of control settings passed to
+\code{\link[stats:nlminb]{stats::nlminb()}}. Its elements replace the defaults
+(\code{trace = verbose}, \code{eval.max = 2000}, \code{iter.max = 1000},
+\code{rel.tol = rel_tol}) or are added to them.}
 
 \item{verbose}{Logical; if \code{TRUE}, progress messages are printed.}
 
@@ -97,7 +140,8 @@ estimates.
 }
 \description{
 Fits the \code{admove} movement model to tagging data to estimate movement
-processes and, where applicable, habitat preference and advection effects.
+processes and, where applicable, habitat preference and transport by flow
+fields.
 The model supports different types of tagging data and can be fitted using
 either a Kalman filter (continuous space, discrete time) or a continuous-time
 Markov chain (CTMC; discrete space, continuous time) formulation.

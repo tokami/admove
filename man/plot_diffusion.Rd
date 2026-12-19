@@ -6,6 +6,8 @@
 \usage{
 plot_diffusion(
   x,
+  select = NULL,
+  average = TRUE,
   cor = NULL,
   col = "black",
   alpha = 0.5,
@@ -13,10 +15,13 @@ plot_diffusion(
   main = "Diffusion",
   plot_land = FALSE,
   image_bg = TRUE,
+  col_bg = NULL,
+  legend = NULL,
+  scale = c("shared", "panel"),
   auto_layout = TRUE,
   add = FALSE,
-  xlab = "x",
-  ylab = "y",
+  xlab = NULL,
+  ylab = NULL,
   xaxt = "s",
   yaxt = "s",
   bg = NULL,
@@ -25,6 +30,13 @@ plot_diffusion(
 }
 \arguments{
 \item{x}{An object of class \code{admove} or \code{admove_sim}.}
+
+\item{select}{Optional index vector specifying which prediction time steps to
+plot. If \code{NULL} (default), all available prediction time steps are used.}
+
+\item{average}{Logical; if \code{TRUE} (default), diffusion is averaged over the
+selected time steps (geometric mean for fitted objects, arithmetic mean for
+simulated ones). If \code{FALSE}, one panel per selected time step is produced.}
 
 \item{cor}{Optional scaling factor controlling the size of the diffusion
 symbols. If \code{NULL}, the largest circle is automatically scaled so that its
@@ -37,34 +49,61 @@ call. Default: \code{0.5}.}
 
 \item{lwd}{Line width used for the plotted symbols. Default: \code{1}.}
 
-\item{main}{Main title of the plot. Default: \code{"Diffusion"}.}
+\item{main}{Main title of the plot. Default: \code{"Diffusion"}. With several
+panels it is drawn once above them, and a vector with one entry per panel
+replaces the per-panel titles instead.}
 
 \item{plot_land}{Logical; if \code{TRUE}, land masses are added using
 \code{\link[=plot_land]{plot_land()}}. Default: \code{FALSE}.}
 
 \item{image_bg}{Logical; if \code{TRUE} (default), a colour image of diffusion
-intensity is drawn underneath the circles.}
+intensity is drawn underneath the circles. It is skipped when diffusion is
+the same in every cell (e.g. a single-knot, covariate-independent
+diffusion), since a flat raster carries no information; the constant value
+is stated above the panel instead.}
+
+\item{col_bg}{Colour palette for the image of diffusion. Default: \code{NULL}, a
+light teal sequential palette shared by \code{\link[=plot_taxis]{plot_taxis()}},
+\code{\link[=plot_advection]{plot_advection()}}, \code{\link[=plot_diffusion]{plot_diffusion()}} and \code{\link[=plot_pref_grid]{plot_pref_grid()}}, so that
+estimated quantities are set apart from the input data drawn by \code{\link[=plot_cov]{plot_cov()}}
+and \code{\link[=plot_flow]{plot_flow()}}.}
+
+\item{legend}{Logical; if \code{TRUE}, a colour bar is drawn (see \code{scale}),
+labelled with the units (squared space units per time unit, e.g.
+\verb{km²/month}). Default: \code{NULL}, which means \code{TRUE} when \code{auto_layout = TRUE}
+and \code{FALSE} otherwise (when the caller controls the margins, there may be no
+room for the bar). Never drawn with \code{add = TRUE} or \code{image_bg = FALSE}.}
+
+\item{scale}{Colour scale of a figure with several panels: \code{"shared"}
+(default), one range for all panels and a single colour bar to the right
+of the figure; \code{"panel"}, each panel coloured over its own range with its
+own colour bar, e.g. when one time step is much weaker than the others
+and would look flat on the shared scale. The circle sizes stay on one
+scale either way.}
 
 \item{auto_layout}{Logical; if \code{TRUE}, graphical parameters are set and
-restored automatically. Default: \code{TRUE}.}
+restored automatically; multiple panels are arranged using \code{\link[=n2mfrow]{n2mfrow()}}.
+Default: \code{TRUE}.}
 
 \item{add}{Logical; if \code{TRUE}, diffusion is added to an existing plot. If
 \code{FALSE} (default), a new plot is created.}
 
-\item{xlab}{Label for the x-axis. Default: \code{"x"}.}
+\item{xlab}{Label for the x-axis. If \code{NULL} (default), \code{"x"} with the
+spatial units in brackets, e.g. \code{"x [km]"} (\code{"lon [°]"} for degrees).}
 
-\item{ylab}{Label for the y-axis. Default: \code{"y"}.}
+\item{ylab}{Label for the y-axis. If \code{NULL} (default), \code{"y"} with the
+spatial units in brackets, e.g. \code{"y [km]"} (\code{"lat [°]"} for degrees).}
 
-\item{xaxt}{A character specifying the x-axis type, passed to \code{\link[=plot]{plot()}}.
+\item{xaxt}{A character specifying the x-axis type, passed to \code{\link[base:plot]{base::plot()}}.
 Default: \code{"s"}.}
 
-\item{yaxt}{A character specifying the y-axis type, passed to \code{\link[=plot]{plot()}}.
+\item{yaxt}{A character specifying the y-axis type, passed to \code{\link[base:plot]{base::plot()}}.
 Default: \code{"s"}.}
 
 \item{bg}{Optional background colour for the plotting device. If \code{NULL}
 (default), the current background setting is used.}
 
-\item{...}{Additional graphical arguments passed to \code{\link[=plot]{plot()}} when a new plot
+\item{...}{Additional graphical arguments passed to \code{\link[base:plot]{base::plot()}} when a new plot
 is created.}
 }
 \value{
@@ -74,14 +113,21 @@ Invisibly returns \code{NULL}. Called for its side effect of producing a plot.
 \code{plot_diffusion()} plots the diffusion component over the spatial prediction
 grid for a fitted or simulated \code{admove} object.
 
-For fitted \code{admove} objects, the function plots the mean predicted diffusion
-across prediction times. For \code{admove_sim} objects, diffusion is reconstructed
-from the simulated covariates and parameter values and then averaged over
-prediction times.
+For fitted \code{admove} objects, the function plots the predicted diffusion at
+the selected prediction times, or their average. For \code{admove_sim} objects,
+diffusion is reconstructed from the simulated covariates and parameter
+values.
 }
 \details{
 Diffusion is represented by point sizes on the prediction grid, with larger
 symbols indicating higher diffusion. For fitted objects, diffusion is based
 on \code{x$pred$hD}. For simulated objects, diffusion is reconstructed from the
 simulation setup using \code{\link[=default_sim_funcs]{default_sim_funcs()}}.
+
+If \code{average = FALSE}, one panel per selected time step is produced, titled
+with its prediction time as a date at the resolution of the time units (e.g.
+\code{"Jan 2007"} for monthly units; \code{"t = 48.45"} if the time reference has no
+origin). The panels share their axes, the circle scale and (with
+\code{scale = "shared"}) the colour scale of diffusion, so they can be compared
+directly.
 }

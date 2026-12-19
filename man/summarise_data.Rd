@@ -5,7 +5,7 @@
 \alias{summary.admove_data}
 \title{Summarise admove data}
 \usage{
-summarise_data(object, ...)
+summarise_data(object, conf = NULL, ...)
 
 \method{summary}{admove_data}(object, ...)
 }
@@ -14,13 +14,23 @@ summarise_data(object, ...)
 object containing such an object (\code{admove_data}, \code{admove_sim}, or
 \code{admove}).}
 
+\item{conf}{Optional configuration (see \code{\link[=default_conf]{default_conf()}}) whose field roles
+are listed. If \code{NULL}, those of \code{object$conf} (simulations and fits) or
+else of \code{\link[=default_conf]{default_conf()}}.}
+
 \item{...}{Additional arguments}
 }
 \value{
-Nothing.
+The data object, invisibly.
 }
 \description{
 Summarise data of any \code{admove} object
+}
+\details{
+The overview of the fields lists each field with its kind (scalar
+or vector), number of time slices, whether it repeats every period
+(\code{seasonal_fields} in \code{\link[=setup_data]{setup_data()}}) and the model components it is used
+in (\code{conf$taxis}, \code{conf$diffusion}, \code{conf$transport}).
 }
 \examples{
 

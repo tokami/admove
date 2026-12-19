@@ -4,11 +4,17 @@
 \alias{default_conf}
 \title{Default model configuration for admove}
 \usage{
-default_conf(dat, verbose = TRUE)
+default_conf(dat, n_seasons = 1, verbose = TRUE)
 }
 \arguments{
 \item{dat}{A data list containing model input data, as produced by
 \code{\link[=setup_data]{setup_data()}}.}
+
+\item{n_seasons}{Number of seasons per covariate, as a single number
+applied to all covariates or one value per covariate (in the order
+of \code{dat$cov}). \code{1} (the default) means
+no seasonality. Values above 1 split the seasonal cycle
+(\code{period(dat)}) into that many equal seasons. See \code{\link[=set_seasons]{set_seasons()}}.}
 
 \item{verbose}{Logical; if \code{TRUE}, informative messages may be printed.}
 }
@@ -26,16 +32,226 @@ corresponding model flags.
 
 The returned list contains logical flags controlling which data sources and
 movement components are used, settings for observation-variance estimation,
-the estimation engine, the CTMC approximation method, and default seasonal
-settings for covariates and spline effects.
+the estimation engine, the CTMC approximation method, the drift
+discretisation scheme, and default seasonal settings for covariates and
+spline effects.
 
-Observation uncertainty is \strong{off by default} (\code{obs_var_type = c(0L, 0L, 0L)}),
-meaning tag locations are treated as exact. To estimate observation variance
-for a tag type, set the corresponding element to \code{1L} (all but last
-observation) or \code{2L} (all observations). For example, to estimate observation
-variance for data-storage tags: \code{conf$obs_var_type[1] <- 1L}.
+\code{ctmc_method} selects how the matrix exponential of the CTMC generator is
+computed: \code{"expav"} (the default) uses \code{\link[RTMB:expAv]{RTMB::expAv()}} with uniformization,
+\code{"expm"} uses \code{\link[Matrix:expm]{Matrix::expm()}}. Both are given as strings; the former
+numbers (\code{0} and \code{1}) are rejected with a message naming their replacement,
+because a \code{1} written for the old numbering would otherwise silently select
+the other method.
+
+\code{"expav"} is the default because it is the only one that scales. RTMB has no
+\code{expm} atomic, so \code{\link[Matrix:expm]{Matrix::expm()}} on an AD matrix records the entire dense
+scaling-and-squaring algorithm on the tape -- tens of millions of nodes per
+sub-step on a grid of a hundred-odd cells, with nothing reused between tags.
+\code{"expav"} forms only \eqn{e^{M^\top}\pi} from sparse matrix-vector products
+and never densifies anything. Use \code{"expm"} only on small problems, or to
+check \code{"expav"} against an independent route.
+
+\code{kf_groups} (KF only): with \code{"auto"}, the default, tags released together
+(same release position and time, or the same event of
+\code{\link[=set_release_events]{set_release_events()}}) whose observations never update the state
+(\code{do_update}, i.e. mark-recapture tags by default) share one forecast
+path, and each recapture is scored against it. A batch of 100 tags then
+costs about as much as one. The path is cut at the union of the members'
+observation times, so the likelihood differs from one pass per tag
+(\code{"off"}) only by the time-step error of the KF (see \code{min_dt}).
+
+\code{ctmc_nmax} caps the number of uniformization terms per \code{"expav"} step
+(passed as \code{Nmax} to \code{\link[RTMB:expAv]{RTMB::expAv()}}). \code{NULL}, the default, leaves RTMB's own
+cap of 2e9, i.e. no cap in practice. A step is a whole segment between
+observations and field slice boundaries (the CTMC has no sub-steps unless
+\code{min_dt} is set), and the term count grows with the step length times the
+largest exit rate on the \emph{whole} grid, so a cap that suited the former
+fixed steps may now bind; a finite \code{min_dt} shortens the steps and lowers
+the count per step. An optimiser trial step with a large
+diffusion or transport coefficient can retape at a huge term count and
+exhaust memory; a cap bounds that. A capped step loses probability mass and
+is rejected by the optimiser, but estimates that need more terms than the
+cap are wrong, so \code{\link[=admove]{admove()}} warns when the cap binds at the estimates.
+
+\code{drift_scheme} selects how the drift term (the advection: taxis, transport
+\emph{and} constant drift) is discretised on the grid when assembling the generator. \code{"upwind"} is
+first-order upstream: off-diagonal rates are always
+non-negative, so the generator is always valid, at the cost of numerical
+diffusion of about \eqn{|v| h / 2} and of a kink in the likelihood wherever the drift
+changes sign. With a hump-shaped preference those kinks pass through the
+estimates and the optimiser can stop with false convergence. \code{"central"} is
+second-order central difference: no numerical diffusion and a likelihood
+that is smooth in the taxis parameters, but off-diagonal rates turn negative
+when drift dominates diffusion (grid-Peclet > 2), an invalid generator;
+\code{\link[=admove]{admove()}} then warns when the predictions are added. Use \code{"central"} only
+on a grid fine relative to the drift. \code{"sg"} (Scharfetter-Gummel,
+exponential fitting; the default) discretises drift and diffusion of each link together:
+rates are always non-negative and smooth in the drift, so there is no kink,
+it equals the central difference at small grid-Peclet numbers and upwind at
+large ones. It is not free of numerical diffusion: the jump variance of a
+link is \eqn{2D (Pe/2) \coth(Pe/2) \approx 2D (1 + Pe^2/12)}{2D (Pe/2)
+coth(Pe/2) ~ 2D (1 + Pe^2 / 12)} with grid-Peclet number \eqn{Pe = v h / D},
+second order in \eqn{Pe} instead of upwind's first order, so it is small
+where \eqn{Pe < 1} and approaches upwind's \eqn{|v| h / 2} where drift
+dominates. It changes the estimates
+(diffusion in particular) against an upwind fit, so compare fits only under
+one scheme. A \code{conf} without \code{drift_scheme} is fitted with \code{"upwind"}.
+
+Seasonality is specified here rather than in the data. \code{n_seasons} gives the
+number of seasons per covariate (\code{1}, the default, means no seasonality) and
+is the only setting needed to make a model seasonal: the breakpoints of the
+seasonal spline basis are derived from it and from the cycle length
+\code{period(dat)} when the model is set up, so they never have to be written into
+\code{dat} by hand. \code{seasonal_spline} is filled in from \code{n_seasons}; it is also
+used by models that set breakpoints manually via \code{dat$time_spline}.
+Whether the \emph{fields} themselves repeat over the cycle (a climatology) is a
+property of the data, set with \code{setup_data(seasonal_fields = TRUE)}.
+
+\code{season_basis} sets how the seasonal coefficients change over the cycle:
+\code{"block"} (the default) uses one set per season and switches at the season
+starts, so the preference and the drift jump there; \code{"linear"} interpolates
+linearly between the season mids (the coefficients of a season are the
+preference at its mid) and \code{"cubic"} uses cyclic cubic B-splines on the same
+centres, smooth in time. The smooth bases are a tensor product of the
+covariate spline and a cyclic time spline, with the same parameters as the
+blocks. They need equal seasons (\code{n_seasons}, at least 2 for \code{"linear"} and 4
+for \code{"cubic"}) and the KF engine, and apply to the taxis and to a seasonal
+constant diffusion. \code{\link[=plot_pref_season]{plot_pref_season()}} shows the resulting surface over
+covariate and time of year.
+
+\code{seasonal_dif} is a single logical controlling whether
+diffusion is estimated season by season, and is \strong{\code{FALSE} by default} even
+when a seasonal spline basis is in use: diffusion is a second-moment
+quantity, so estimating it per season divides the information available per
+season and is easily traded off against a seasonal taxis acting on the same
+covariate. Taxis remains season-specific. See \code{\link[=default_map]{default_map()}}
+for how these settings translate into fixed and estimated coefficients.
+
+The movement model has a diffusion (undirected movement) and an advection
+(directed movement, the drift), and the advection is the sum of the taxis,
+the transport by flow fields and a constant drift. The fields of the data,
+covariates (scalar fields) and flow fields (vector fields; see
+\code{\link[=setup_data]{setup_data()}}), are assigned to these components by name:
+\describe{
+\item{\code{taxis}}{Covariates whose preference functions (\code{alpha}, one
+column per covariate) drive the directed movement up the preference
+gradient. Default: all covariates.}
+\item{\code{diffusion}}{Covariates whose preference functions (\code{beta}, one
+column per covariate) make up the log diffusion. Default: all covariates.
+With \code{character(0)} the diffusion is constant (a single coefficient).}
+\item{\code{transport}}{Flow fields (e.g. currents or wind, see
+\code{\link[=prep_flow]{prep_flow()}}) that carry the animals, each with an entrainment
+coefficient (\code{gamma}). Default: all flow fields.}
+}
+A covariate can have both of its roles, one of them, or none. Use
+\code{character(0)} to switch a component off, e.g. \code{conf$taxis <- character(0)}
+for a model without taxis; assigning \code{NULL} removes the entry, which
+\code{\link[=check_conf]{check_conf()}} then restores to the default. Since the roles live in the
+configuration, the same data object can be fitted with different roles,
+e.g. temperature in the taxis only versus in taxis and diffusion. The
+parameters (\code{\link[=default_par]{default_par()}}) and the map (\code{\link[=default_map]{default_map()}}) are sized from
+the roles, so build them after setting the roles.
+
+Each flow field contributes \verb{gamma * (u, v)} with an estimated
+entrainment coefficient \code{gamma}:
+\describe{
+\item{\code{transport_gamma}}{\code{"shared"} (default): one coefficient per field, acting
+on both components alike, so the direction of the field is kept.
+\code{"xy"}: separate coefficients for the x and y components; these depend
+on the orientation of the grid.}
+\item{\code{drift_const}}{\code{FALSE} (default). \code{TRUE} adds an estimated constant
+drift (x, y) that needs no field, e.g. a persistent migration direction.
+It can be combined with flow fields or used on its own
+(\code{transport = character(0)}).}
+\item{\code{n_seasons_transport}}{Number of seasons of the transport coefficients
+(and of the constant drift), \code{1} by default. Values above 1 need a
+seasonal period, as for \code{n_seasons}.}
+}
+
+\code{engine} selects the estimation engine by name: \code{"kf"} (the default) is the
+Kalman filter, continuous in space and discrete in time, \code{"ctmc"} the
+continuous-time Markov chain, discrete in space and continuous in time. The
+numbers \code{1} (\code{"kf"}) and \code{2} (\code{"ctmc"}) are accepted as aliases and
+normalised to the names by \code{\link[=check_conf]{check_conf()}}.
+
+Observation uncertainty is \strong{off by default}
+(\code{obs_var_type = c("none", "none", "none")}), meaning tag locations are
+treated as exact. The three elements are the tag types in the order
+data-storage, mark-resight, mark-recapture, and each is one of
+\describe{
+\item{\code{"none"}}{locations are exact (default);}
+\item{\code{"all_but_last"}}{estimate the observation variance for all but the
+last observation of each tag;}
+\item{\code{"all"}}{estimate it for every observation;}
+\item{\code{"data"}}{fix it to the \code{sdx} and \code{sdy} columns of the tags.}
+}
+For example, to estimate the observation variance of data-storage tags:
+\code{conf$obs_var_type[1] <- "all_but_last"}. The numbers \code{0:3} are accepted
+as aliases in the same order and normalised to the names by \code{\link[=check_conf]{check_conf()}}.
+All three tag types are supported: for mark-recapture tags
+(\code{obs_var_type[3]}) the term absorbs the error in the reported recapture
+position. Note that \code{"all_but_last"} and \code{"all"} coincide for a tag with
+only two observations if \code{do_update} is \code{FALSE} for that type, since nothing
+is conditioned on in between.
+
+\code{kf_boundary} controls what the Kalman filter (\code{engine = 1}) does when a
+predicted position leaves the covariate field, which is only defined between
+the outermost cell centres. With \code{"clamp"} (the default) the position is held
+at the edge of the field. With \code{"none"} the likelihood becomes \code{NaN}, which
+typically makes the optimizer stall close to the starting values ("false
+convergence"); mark-recapture tags are most affected, because their predicted
+track is not updated between release and recapture. As long as no position
+leaves the field, both settings give the same likelihood. If positions are
+still held at the edge at the estimates, \code{\link[=admove]{admove()}} warns: the fit then
+depends on the boundary treatment, which usually points to an unrealistic
+taxis or flow field near the edge. The CTMC engine is not affected.
+
+\code{min_dt} is the largest time step, in the time unit of the data. Both
+engines step every tag on a time grid whose cut points are its observation
+times and the slice boundaries of the time-varying fields (covariates,
+flow fields, seasons), so that no step spans two slices; each segment
+is split into equal steps of at most \code{min_dt}. The CTMC needs no further
+steps: its matrix exponential is exact within a slice, so by default
+(\code{NULL}) it has none, and a number only adds cost. The Kalman filter moves
+its predicted mean with a Heun (trapezoid) step of the drift and the
+diffusion, so its likelihood depends on the step; by default the step is
+1/8 of the shortest field slice (0.125 for monthly fields in months), with
+static fields \eqn{h^2 / (8 D_0)} (the time over which a typical
+displacement spreads over half a grid cell \eqn{h}, with \eqn{D_0} the
+starting diffusion of \code{\link[=default_par]{default_par()}}), and without any drift no sub-steps.
+\code{\link[=admove]{admove()}} checks the step at the estimates: the gap between the Euler and
+the Heun step, accumulated between observations, estimates the step error,
+and it warns when that exceeds 0.5 predicted standard deviations at an
+observation, suggesting a smaller \code{min_dt}; the per-tag values are in
+\code{fit$kf_step}. A number in \code{conf$min_dt} fixes the step (\code{Inf}: no
+sub-steps); a number in \code{dat$min_dt} takes precedence over the default.
+
+The smooth used for the habitat preference functions is selected by
+\code{conf$smooth_method}. All options interpolate the knot values exactly; the
+first two are the same natural cubic spline — piecewise cubic, twice
+continuously differentiable, with local support and \strong{linear extrapolation}
+beyond the outer knots (robust in the covariate tails) — and agree to
+machine precision.
+\itemize{
+\item \code{"rtmb"} (default) — the spline evaluated by \code{RTMB::splinefun()}. Its cost
+does not grow with the number of knots, so it is the faster choice for
+models with many knots.
+\item \code{"natural"} — the same spline written out in a truncated-power basis in
+plain R, using no automatic-differentiation atomic. Marginally faster for
+very few knots, and useful as a cross-check.
+\item \code{"poly"} — a single global interpolating polynomial of degree
+\code{nknots - 1}; prone to oscillation and unbounded extrapolation.
+}
+
+The entries \code{use_effort}, \code{conditioning}, \code{effort_link}, \code{use_trend},
+\code{max_time_tagged}, \code{detection_bin} and \code{detection_bin_origin} belong to an
+experimental module (requires \code{options(admove.experimental = TRUE)}) and
+have no effect without it.
 }
 \examples{
-conf <- default_conf(skjepo$dat)
+conf <- default_conf(skjepo$sim$dat)
+
+## four seasons per year for every covariate
+conf <- default_conf(skjepo$sim$dat, n_seasons = 4)
 
 }

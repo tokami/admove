@@ -7,12 +7,14 @@
 plot_compare(
   fit,
   ...,
-  quantity = c("pref", "taxis", "advection", "dif", "par"),
+  quantity = c("pref", "taxis", "transport", "dif", "par"),
   plot_land = FALSE,
   auto_layout = TRUE,
-  col = .admove_cols(10),
+  col = .est_line_cols(10),
   cor_dif = NULL,
   cor_tax = NULL,
+  cor_transport = NULL,
+  cor_adv = NULL,
   asp = 2,
   plot.legend = 1,
   bg = NULL
@@ -30,10 +32,15 @@ Implemented options are:
 \describe{
 \item{\code{"pref"}}{Habitat preference.}
 \item{\code{"taxis"}}{Taxis.}
+\item{\code{"transport"}}{Transport by the flow fields plus the constant
+drift.}
+\item{\code{"advection"}}{Advection: taxis, transport and constant drift
+added up (not drawn by default; see \code{\link[=plot_advection]{plot_advection()}}).}
 \item{\code{"dif"}}{Diffusion.}
 \item{\code{"par"}}{Parameter estimates.}
 }
-Multiple quantities can be selected.}
+Multiple quantities can be selected. Quantities that none of the objects
+has are left out.}
 
 \item{plot_land}{Logical; if \code{TRUE}, land masses are added to spatial plots
 using \code{\link[=plot_land]{plot_land()}}. Default is \code{FALSE}.}
@@ -42,13 +49,15 @@ using \code{\link[=plot_land]{plot_land()}}. Default is \code{FALSE}.}
 parameters are set automatically. Default is \code{TRUE}.}
 
 \item{col}{Colours used for the different objects being compared. Defaults to
-\code{admove:::.admove_cols(10)}.}
+\code{admove:::.est_line_cols(10)}, starting with black.}
 
 \item{cor_dif}{Optional scaling factor for diffusion symbols. If \code{NULL},
 the default internal scaling is used.}
 
-\item{cor_tax}{Optional scaling factor for taxis arrows. If \code{NULL},
-the default internal scaling is used.}
+\item{cor_tax, cor_transport, cor_adv}{Optional scaling factors for the
+taxis, transport and advection arrows. If \code{NULL}, the longest arrow over
+all objects and panels is scaled to one grid cell width, so that arrow
+lengths compare.}
 
 \item{asp}{Positive numeric value giving the target aspect ratio
 (columns / rows) for the plot arrangement. Default is \code{2}.}
@@ -76,7 +85,9 @@ automatically. For spatial quantities, land can optionally be added via
 \code{\link[=plot_land]{plot_land()}}. Simulated objects of class \code{admove_sim} can be compared
 directly with fitted objects of class \code{admove}.
 
-When \code{plot.legend = 1}, a shared legend is drawn below the plots. If the
-input objects are unnamed, fitted objects are labelled sequentially and
-simulated objects are labelled \code{"Sim"}.
+When \code{plot.legend = 1}, a shared legend is drawn below the plots. Objects
+passed with a name (e.g. \code{plot_compare(KF = fit1, CTMC = fit2)}) are
+labelled by it; unnamed fitted objects are labelled \code{"Fit 1"}, \code{"Fit 2"},
+... in order, and unnamed simulated objects \code{"Sim"}. The objects are
+plotted in the order they are given, also when only some are named.
 }

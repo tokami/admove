@@ -23,11 +23,15 @@
   celltable = NULL,
   xcen = NULL,
   ycen = NULL,
-  sim_engine = 1,
-  use_reject = FALSE,
+  sim_engine = "kf",
   n_reject = 20,
-  ctmc_method = 2,
-  add_obs_unc = NULL
+  ctmc_method = "expav",
+  add_obs_unc = NULL,
+  hazard = NULL,
+  ctmc_cache = NULL,
+  dt_int = dt,
+  breaks = NULL,
+  use
 )
 }
 \arguments{
@@ -36,7 +40,7 @@ active, typically produced by \code{\link[=default_conf]{default_conf()}}.}
 
 \item{funcs}{A named list of simulation functions, typically produced by
 \code{\link[=default_sim_funcs]{default_sim_funcs()}}. These functions define taxis, diffusion, diffusion
-gradient, and advection.}
+gradient, and transport plus constant drift.}
 
 \item{par}{A parameter list containing model parameters used during
 simulation.}
@@ -76,21 +80,44 @@ simulation.}
 
 \item{ycen}{Numeric vector of y-coordinates of grid-cell centres.}
 
-\item{sim_engine}{Integer selecting the simulation engine: \code{1} for
+\item{sim_engine}{Simulation engine, \code{"kf"} or \code{"ctmc"} (or the
+aliases \code{1} and \code{2}): \code{"kf"} for
 continuous-space simulation and \code{2} for CTMC-based grid simulation.}
 
-\item{use_reject}{Logical; if \code{TRUE}, rejected diffusion proposals are
-redrawn when simulated moves leave the valid domain.}
+\item{n_reject}{Maximum number of attempts to redraw the diffusion part of
+a move that leaves the valid domain (\code{0} turns rejection off). A move
+that is still invalid is not taken; the number of such steps is returned
+as attribute \code{"n_stuck"}.}
 
-\item{n_reject}{Maximum number of rejection attempts if \code{use_reject =
-TRUE}.}
-
-\item{ctmc_method}{Integer controlling the matrix-exponential method used in
-CTMC simulation.}
+\item{ctmc_method}{Matrix-exponential method used in CTMC simulation:
+\code{"expm"} for \code{\link[Matrix:expm]{Matrix::expm()}}, \code{"expav"} (default) for
+\code{\link[RTMB:expAv]{RTMB::expAv()}} with uniformization.}
 
 \item{add_obs_unc}{Add observation uncertainty to tag locations? By default
 (NULL), observation uncertainty is added to archival tags (tag_type =
 "d"), but not to other tags.}
+
+\item{hazard}{Optional list describing the fate process of the effort
+module, as built internally by \code{\link[=sim_tags]{sim_tags()}}: a function \code{F_fun(xy, t)}
+returning the capture rate of every effort type, the mortality \code{M}, the
+tag loss rate \code{lam}, the reporting rates \code{rho}, the tagging mortality
+\code{tau} and the initial tag loss \code{h}. If \code{NULL} (default), the track simply
+runs to \code{t1}.}
+
+\item{ctmc_cache}{Optional environment shared by the tags of one
+simulation. With \code{funcs$key}, the CTMC generator and the transition
+probabilities out of each visited cell are stored per slice key and time
+step and reused, which gives the same tracks as recomputing them.}
+
+\item{dt_int}{Largest integration step between recorded positions
+(\code{sim_engine = "kf"}); defaults to \code{dt}.}
+
+\item{breaks}{Field slice boundaries; no integration step spans one.}
+
+\item{use}{Logical vector with elements \code{taxis} and \code{transport}: whether the
+model has taxis and transport or a constant drift (see \code{.roles()}), so that the drift is
+evaluated only for the components that exist. Required: a default would
+silently simulate without drift.}
 }
 \value{
 A data frame with simulated tag positions over time. The returned data frame
@@ -104,13 +131,27 @@ discrete spatial grid using a continuous-time Markov chain (CTMC)
 formulation.
 }
 \details{
-For \code{sim_engine = 1}, movement is simulated in continuous space by
-combining taxis, advection, and diffusion increments at each time step.
+With \code{hazard}, tagging mortality and initial tag loss are drawn at release,
+and at every step the tag is captured by one of the effort types, dies, or
+loses its tag with the competing-risk probabilities
+\eqn{(1 - e^{-Z \Delta t}) F_e / Z}, \eqn{(1 - e^{-Z \Delta t}) M / Z} and
+\eqn{(1 - e^{-Z \Delta t}) \lambda / Z}, evaluated at the position at the
+start of the step. A capture is reported with probability \eqn{\rho_e}.
+The track stops at the event; the fate is returned as attribute \code{"fate"}.
 
-For \code{sim_engine = 2}, movement is simulated on the spatial grid by
-constructing a transition-rate matrix from diffusion, taxis, and advection,
-and then propagating the tag distribution forward over one time step.
+Positions are recorded every \code{dt}. In between, movement is integrated
+on the time grid of the likelihood: \code{breaks} are cut points and steps
+are at most \code{dt_int}. For \code{sim_engine = "kf"}, movement is
+simulated in continuous space with a Heun step for the drift (the advection:
+taxis, transport and constant drift) and a Gaussian diffusion increment with the diffusion at the
+start of the step.
+
+For \code{sim_engine = "ctmc"}, movement is simulated on the spatial grid:
+the generator of the CTMC likelihood (the same advection and
+diffusion rates, built by the same code) is exponentiated over one time
+step, and the next cell is drawn from the resulting distribution.
 
 After simulation, observation error is added to all intermediate positions,
 while the first and last positions are left unchanged.
 }
+\keyword{internal}

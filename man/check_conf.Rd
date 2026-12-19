@@ -33,7 +33,8 @@ internally consistent; it only ensures that all required settings are
 present.
 }
 \examples{
-conf <- list(use_taxis = FALSE)
-conf <- check_conf(conf, skjepo$dat)
+## no taxis: diffusion (and transport, if the data have a flow field) only
+conf <- list(taxis = character(0))
+conf <- check_conf(conf, skjepo$sim$dat)
 
 }

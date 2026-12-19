@@ -6,13 +6,17 @@
 \usage{
 sim_tags(
   tag_type,
-  grid = NULL,
-  cov = NULL,
+  x = NULL,
+  fields = NULL,
   par = NULL,
   dat = NULL,
   conf = NULL,
+  fit = NULL,
+  grid = NULL,
   n_tags = 1,
   n_resightings = c(1, 5),
+  n_candidates = 1,
+  candidate_sd = NULL,
   trange = NULL,
   dt_tags = NULL,
   trange_rel = NULL,
@@ -23,17 +27,24 @@ sim_tags(
   trange_rec = NULL,
   knots_tax = NULL,
   knots_dif = NULL,
+  n_knots_tax = NULL,
+  n_knots_dif = NULL,
+  seasonal_fields = NULL,
   funcs = NULL,
-  use_reject = FALSE,
   n_reject = 20,
-  sim_engine = 1,
-  ctmc_method = 2,
+  sim_engine = "kf",
+  ctmc_method = "expav",
   sref = NULL,
   tref = NULL,
   target_dif_frac = 1/500,
   target_tax_frac = 1/10,
   target_sdO_frac = 1/30,
   add_obs_unc = NULL,
+  effort = NULL,
+  prop_remote = 0,
+  popup_duration = NULL,
+  dt_obs = NULL,
+  release = c("uniform", "effort"),
   plot = FALSE,
   plot_land = FALSE,
   verbose = TRUE
@@ -45,32 +56,71 @@ Supported values are \code{"d"} or \code{"dtags"} for data-storage tags,
 \code{"s"} or \code{"stags"} for mark-resight tags, and \code{"c"} or
 \code{"ctags"} for conventional mark-recapture tags.}
 
+\item{x}{Any admove object to simulate from. It is recognised by its class
+and used as the argument it describes: a fitted model (\code{admove}) or
+simulation (\code{admove_sim}) as \code{fit}, a data object
+(\code{admove_data}) as \code{dat}, fields (\code{admove_cov},
+\code{admove_cov_list}, \code{admove_flow}, or a list of them) as
+\code{fields}, and anything else as \code{grid}. Arguments given explicitly
+always take precedence, so single pieces of a fitted model can be
+replaced, for instance \code{sim_tags("c", fit, grid = new_grid)}. May be
+\code{NULL}, in which case the individual arguments are used.}
+
+\item{fields}{Optional named list of fields as for \code{\link[=setup_data]{setup_data()}}:
+covariates (scalar fields, \code{\link[=prep_cov]{prep_cov()}}) and flow fields (vector fields,
+\code{\link[=prep_flow]{prep_flow()}}), replacing all
+fields of \code{dat} or \code{fit}. If \code{NULL}, the fields of
+\code{dat} or \code{fit} are used. Their roles are those of
+\code{conf} (see \code{\link[=default_conf]{default_conf()}}); the transport moves the tags only for
+the fields in \code{conf$transport} with a non-zero \code{par$gamma},
+or with a non-zero \code{par$drift_const}.}
+
+\item{par}{Optional named list of simulation parameters, overriding the
+estimates of \code{fit}. Missing parameters are filled using
+\code{\link[=default_sim_par]{default_sim_par()}}.}
+
+\item{dat}{Optional \code{admove_data} object, overriding the data of
+\code{fit}. If \code{NULL}, a default data object is constructed
+internally from the supplied inputs.}
+
+\item{conf}{Optional configuration list controlling the movement model,
+overriding the configuration of \code{fit}. If \code{NULL},
+\code{\link[=default_conf]{default_conf()}} is used.}
+
+\item{fit}{Optional fitted \code{admove} model, or an \code{admove_sim}
+object, to simulate from. Its data object, estimated parameters and
+configuration are used unless \code{dat}, \code{par} or \code{conf} are
+given explicitly.}
+
 \item{grid}{Optional spatial grid used for simulation. If not already of
-class \code{"admove_grid"}, it is converted using \code{\link[=create_grid]{create_grid()}}.}
-
-\item{cov}{Optional covariate fields used to define spatially and temporally
-varying movement rates.}
-
-\item{par}{Optional named list of simulation parameters. Missing parameters
-are filled using \code{\link[=default_sim_par]{default_sim_par()}}.}
-
-\item{dat}{Optional \code{admove_data} object. If \code{NULL}, a default data
-object is constructed internally from the supplied inputs.}
-
-\item{conf}{Optional configuration list controlling the movement model. If
-\code{NULL}, \code{\link[=default_conf]{default_conf()}} is used.}
+class \code{"admove_grid"}, it is converted using \code{\link[=create_grid]{create_grid()}}. If no
+grid is given, it is taken from \code{dat} or \code{fit}, or derived from
+the fields (covariates or flow fields).}
 
 \item{n_tags}{Number of tags to simulate.}
 
 \item{n_resightings}{Integer vector giving the minimum and maximum number of
 resightings for mark-resight tags.}
 
+\item{n_candidates}{Integer; number of candidate positions to give the final
+recapture of each mark-recapture tag. The default \code{1} simulates an exactly
+known recapture. Values above 1 keep the true position and add decoys,
+producing \code{event} and \code{prob} columns (see \code{\link[=prep_tags]{prep_tags()}}).}
+
+\item{candidate_sd}{Numeric; spread of the simulated decoy positions around
+the true recapture. Defaults to a fraction of the displacement travelled.}
+
 \item{trange}{Numeric vector of length 2 giving the simulation time range.
 If \code{NULL}, it is derived from the covariate time dimension when
 possible, or defaults to \code{c(0, 1)}.}
 
-\item{dt_tags}{Optional simulation time step for tag trajectories. If
-\code{NULL}, a default value of \code{0.1} is used.}
+\item{dt_tags}{Optional interval at which tag positions are recorded
+(archival and mark-resight positions; recapture times are rounded to
+it). If \code{NULL}, a default value of \code{0.1} is used. Movement in
+between is integrated on the time grid of the likelihood: the covariate
+slice boundaries are cut points and steps are at most the default
+Kalman filter step (see \code{min_dt} in \code{\link[=default_conf]{default_conf()}}), with a Heun
+step for the drift; the CTMC uses one exact transition per segment.}
 
 \item{trange_rel}{Optional time range within which release times are
 generated.}
@@ -94,20 +144,37 @@ observation times are generated.}
 
 \item{knots_dif}{Optional knot locations for the diffusion component.}
 
+\item{n_knots_tax, n_knots_dif}{Optional number of default knots per
+covariate for the taxis and diffusion components, placed at quantiles of
+the whole covariate field (the tags do not exist yet when the knots are
+set, so not at the tags as in \code{\link[=setup_data]{setup_data()}}). Ignored if the corresponding
+knot matrix is supplied. If \code{NULL}, the knots of a supplied data
+object or model are kept, and otherwise the defaults of \code{\link[=setup_data]{setup_data()}} (3
+and 1) are used.}
+
+\item{seasonal_fields}{Optional logical: whether the fields repeat every
+seasonal period, as in \code{\link[=setup_data]{setup_data()}}. Only used when the data object is
+built here; if \code{NULL}, the setting of a supplied data object or
+model is kept for the fields it has (by name), and otherwise
+\code{FALSE}.}
+
 \item{funcs}{Optional named list of simulation functions. If \code{NULL},
 defaults are created with \code{\link[=default_sim_funcs]{default_sim_funcs()}}.}
 
-\item{use_reject}{Logical; if \code{TRUE}, invalid movement proposals are
-rejected and resampled.}
+\item{n_reject}{Maximum number of attempts to redraw the diffusion part of
+a movement step that leaves the valid grid cells (or reaches a location
+where taxis or transport is undefined). \code{0} turns rejection off. A
+step that is still invalid after all attempts is not taken, i.e. the tag
+stays at its current position for that time step. Only used for
+\code{sim_engine = "kf"}.}
 
-\item{n_reject}{Maximum number of rejection attempts per step if
-\code{use_reject = TRUE}.}
+\item{sim_engine}{Simulation engine: \code{"kf"} for continuous-space
+simulation and \code{"ctmc"} for CTMC-based grid simulation. The numbers
+\code{1} and \code{2} are accepted as aliases.}
 
-\item{sim_engine}{Integer specifying the simulation engine: \code{1} for
-continuous-space simulation and \code{2} for CTMC-based grid simulation.}
-
-\item{ctmc_method}{Integer controlling the matrix-exponential method used for
-CTMC simulation.}
+\item{ctmc_method}{Matrix-exponential method used for CTMC simulation:
+\code{"expm"} for \code{\link[Matrix:expm]{Matrix::expm()}}, \code{"expav"} (default) for
+\code{\link[RTMB:expAv]{RTMB::expAv()}} with uniformization.}
 
 \item{sref}{Optional spatial reference to attach to the simulated data.}
 
@@ -126,6 +193,15 @@ characteristic spatial scale, used by \code{\link[=default_sim_par]{default_sim_
 \item{add_obs_unc}{Add observation uncertainty to tag locations? By default
 (NULL), observation uncertainty is added to archival tags (tag_type =
 "d"), but not to other tags.}
+
+\item{effort}{Experimental (requires \code{options(admove.experimental = TRUE)}); leave at
+\code{NULL}.}
+
+\item{prop_remote, popup_duration, dt_obs}{Used with the experimental effort
+module only.}
+
+\item{release}{Where release events are placed: \code{"uniform"} (default).
+\code{"effort"} is experimental.}
 
 \item{plot}{Logical; if \code{TRUE}, the simulated tags are plotted.}
 
@@ -147,6 +223,13 @@ mark-recapture tags.
 The function first sets up the spatial grid, time range, covariates, and
 model configuration required for simulation. If no data object is supplied,
 one is created internally from the provided inputs.
+
+Inputs are merged as in \code{\link[=sim_data]{sim_data()}}: what is given explicitly is used
+first, anything still missing is taken from \code{dat}, then from
+\code{fit}. Replacing a component of a fitted model rebuilds its data
+object around the new grid, covariates, knots or time range, and its
+estimated parameters and configuration are only carried over while they
+still describe the covariate and seasonal structure of the simulated data.
 
 Tag trajectories are then simulated from generated or user-supplied release
 events. The full simulated trajectories are retained for data-storage tags.

@@ -29,12 +29,20 @@
 ##'
 ##' @param origin A date-time corresponding to the temporal origin (e.g. a release
 ##'   date). Will be converted to \code{POSIXct}. Use \code{NA} to leave undefined.
+##'   A \code{Date} becomes midnight in \code{tz}, and a character string may
+##'   carry its own time zone, either as a trailing zone name
+##'   (\code{"2003-01-01 UTC"}), an ISO-8601 \code{"Z"}, or a UTC offset
+##'   (\code{"2003-01-01 00:00:00+02:00"}); such a zone takes precedence over
+##'   \code{tz}.
 ##' @param units Character string describing the units of the stored numeric time
 ##'   axis, e.g. \code{"year"}, \code{"quarter"}, \code{"month"}, \code{"week"},
 ##'   \code{"day"}. Use \code{list_units_time()} for supported options.
 ##' @param period Optional numeric seasonal period (cycle length) in the same
 ##'   units as the stored time axis. If \code{NULL}, a default is inferred for
 ##'   common annual discretizations when \code{units} is known.
+##' @param tz Time zone used to interpret \code{origin} when it does not carry
+##'   one of its own. Default: \code{"UTC"}, matching \code{\link{prep_tags}()}
+##'   and \code{\link{prep_cov}()}. The session's local time zone is never used.
 ##'
 ##' @return An object of class \code{admove_tref}.
 ##'
@@ -52,16 +60,21 @@
 ##' tr10
 ##'
 ##' @export
-create_tref <- function(origin = NA, units = NA_character_, period = NULL) {
+create_tref <- function(origin = NA, units = NA_character_, period = NULL,
+                        tz = "UTC") {
+
+  if (length(tz) != 1L || is.na(tz) || !nzchar(tz)) tz <- "UTC"
 
   ## origin handling
   if (is.null(origin) || (length(origin) == 1 && is.na(origin))) {
-    origin <- as.POSIXct(NA)
+    origin <- .POSIXct(NA_real_, tz = tz)
   } else {
-    origin <- as.POSIXct(origin)
+    origin <- .origin_2_posix(origin, tz = tz)
   }
 
-  ## validate / infer period
+  ## validate / infer period. NA means "not specified", so that an existing
+  ## reference (which stores NA when the units are unknown) can be rebuilt
+  if (!is.null(period) && length(period) == 1 && is.na(period)) period <- NULL
   if (!is.null(period)) {
     period <- as.numeric(period)
     if (length(period) != 1 || !is.finite(period) || period <= 0) {
@@ -159,6 +172,19 @@ create_tref <- function(origin = NA, units = NA_character_, period = NULL) {
 ##' Period is treated strictly: if both \code{x} and \code{tref} define a finite
 ##' period and the two differ, an error is raised.
 ##'
+##' Case 1 above is the dangerous one and therefore warns (unless
+##' \code{verbose = FALSE}). When the origin or the units of \code{x} are
+##' \code{NA} there is nothing to convert *from*, so the stored numeric time
+##' values are left untouched and merely re-interpreted in the new reference.
+##' If they were not already expressed in the new units since the new origin,
+##' the object silently ends up on a completely different time axis than the
+##' rest of the model -- and nothing downstream catches it, because
+##' \code{t2index()} clamps out-of-range times to the nearest covariate slice.
+##' The remedy is to give the object a real time reference when it is prepared,
+##' via the \code{date_origin}, \code{date_format} or \code{date_decimal}
+##' arguments of [prep_tags()] / [prep_cov()], rather than attaching one
+##' afterwards.
+##'
 ##' @examples
 ##' ## Assume x and y are objects with numeric time and tref metadata
 ##' ## x <- add_tref(x, list(origin = as.Date("2020-01-01"), units = "day"))
@@ -202,15 +228,25 @@ add_tref <- function(x, tref = NULL, verbose = TRUE, shift_origin = FALSE) {
 
     origin0_na <- .is_na_scalar(origin0)
     originN_na <- .is_na_scalar(origin_new)
+    units0_na <- .is_na_scalar(units_time(tref0))
+    unitsN_na <- .is_na_scalar(units_new)
 
     ## if new is NA and old is defined -> keep old
     if (originN_na && !origin0_na) {
       origin_new <- origin0
     }
 
-    ## if old is NA and new is defined -> set it
-    if (origin0_na && !originN_na && isTRUE(verbose)) {
-      message("Setting tref$origin on object (was NA).")
+    ## if old is NA and new is defined -> set it. There is no source reference
+    ## to convert from, so the stored time values are re-interpreted rather than
+    ## converted; warn, because that is how a tag or covariate ends up on a
+    ## different time axis than the rest of the model without anything failing.
+    if ((origin0_na && !originN_na) || (units0_na && !unitsN_na)) {
+      .warn_tref_relabel(x,
+                         set_origin = origin0_na && !originN_na,
+                         set_units = units0_na && !unitsN_na,
+                         origin_new = origin_new,
+                         units_new = units_new,
+                         verbose = verbose)
     }
 
     ## if both defined but differ
@@ -377,6 +413,10 @@ shift_tref <- function(x, tref = NULL, origin = NULL, verbose = TRUE) {
     stop("Target origin is NA.")
   }
 
+  ## interpret a zone-less target origin in the zone of the current origin
+  origin_new <- .origin_2_posix(origin_new,
+                                tz = attr(as.POSIXct(origin0), "tzone") %||% "UTC")
+
   if (.same_origin(origin0, origin_new)) {
     if (isTRUE(verbose)) message("Origin unchanged; nothing to shift.")
     return(x)
@@ -387,6 +427,10 @@ shift_tref <- function(x, tref = NULL, origin = NULL, verbose = TRUE) {
   ## preserve represented dates:
   ## origin_old + t_old == origin_new + t_new
   ## => t_new = t_old - (origin_new - origin_old)
+  has_seasonal <- inherits(x, "admove_data") && !is.null(x$time_spline) &&
+    any(vapply(x$time_spline, function(ts) isTRUE(attr(ts, "seasonal")),
+               logical(1L)))
+
   x <- .shift_time_values(x, delta = delta)
 
   tr1 <- tr0
@@ -396,6 +440,11 @@ shift_tref <- function(x, tref = NULL, origin = NULL, verbose = TRUE) {
   if (isTRUE(verbose)) {
     message("Shifted time values by ", signif(delta, 8), " ", units_time(tr0),
             " to match new tref origin.")
+    if (has_seasonal) {
+      message("Seasonal spline breakpoints are phases within the cycle and were ",
+              "not shifted: the seasons are now anchored on the new origin. ",
+              "Refit if the season boundaries should keep their previous dates.")
+    }
   }
 
   x
@@ -554,7 +603,22 @@ scale_tref <- function(x, scale = 1, units = NULL, verbose = TRUE) {
 
     x$trange <- x$trange * scale
     x$time_cov <- lapply(x$time_cov, function(x) x * scale)
-    x$time_spline <- lapply(x$time_spline, function(x) x * scale)
+    x$time_flow <- lapply(x$time_flow, function(x) x * scale)
+    ## flow fields are velocities per time unit: a time unit 'scale' times
+    ## shorter carries 1/scale of the displacement
+    x$flow <- lapply(x$flow, function(a) {
+      a$u[] <- unclass(a$u) / scale
+      a$v[] <- unclass(a$v) / scale
+      a
+    })
+    ## rescaling is correct for seasonal breakpoints as well, since the period
+    ## is rescaled by the same factor below -- but arithmetic drops attributes,
+    ## so the seasonal marker has to be carried over
+    x$time_spline <- lapply(x$time_spline, function(ts) {
+      out <- ts * scale
+      if (isTRUE(attr(ts, "seasonal"))) attr(out, "seasonal") <- TRUE
+      out
+    })
     x$pred$time <- x$pred$time * scale
 
   } else if (is.numeric(x) || is.matrix(x) || is.array(x)) {
@@ -589,6 +653,90 @@ scale_tref <- function(x, scale = 1, units = NULL, verbose = TRUE) {
 
 
 ## Internal functions -----------------------------------------------------------
+
+## Parse a single character origin, honouring any time zone it carries itself.
+.parse_origin_chr <- function(s, tz) {
+
+  if (is.na(s) || !nzchar(s)) return(.POSIXct(NA_real_, tz = tz))
+
+  ## ISO-8601 UTC offset ("+02:00", "-0500") or "Z"; as.POSIXct() ignores both
+  if (grepl("(Z|[+-][0-9]{2}:?[0-9]{2})$", s)) {
+    s2 <- sub("Z$", "+0000", s)
+    s2 <- sub("([+-][0-9]{2}):([0-9]{2})$", "\\1\\2", s2)
+    s2 <- sub("T", " ", s2)
+    ## strptime() only consumes %z when a full time is present
+    if (!grepl("[0-9]{2}:[0-9]{2}", s2)) {
+      s2 <- sub("([+-][0-9]{4})$", " 00:00:00\\1", s2)
+    }
+    p <- strptime(s2, "%Y-%m-%d %H:%M:%OS%z", tz = "UTC")
+    if (!is.na(p)) return(as.POSIXct(p, tz = "UTC"))
+  }
+
+  ## trailing zone name, e.g. "2003-01-01 UTC", "2003-01-01 12:00 Europe/Oslo"
+  m <- regexpr("[[:space:]]+[A-Za-z][A-Za-z0-9_+/-]*$", s)
+  if (m > 0) {
+    zone <- trimws(regmatches(s, m))
+    rest <- trimws(substr(s, 1L, m - 1L))
+    if (nzchar(rest)) {
+      if (zone %in% OlsonNames()) return(as.POSIXct(rest, tz = zone))
+      warning("Unrecognized time zone '", zone, "' in origin '", s,
+              "'; interpreting it as ", tz, ".")
+      return(as.POSIXct(rest, tz = tz))
+    }
+  }
+
+  as.POSIXct(s, tz = tz)
+}
+
+## Coerce an origin specification to POSIXct without silently falling back to
+## the session's local time zone.
+##
+## Character origins may carry a zone of their own, as a trailing zone name
+## ("2003-01-01 UTC"), an ISO-8601 "Z", or a UTC offset ("2003-01-01 00:00+02:00");
+## base as.POSIXct() parses none of these and reads the string as local time
+## instead. Anything without a zone of its own is interpreted in 'tz', a Date
+## becomes midnight in 'tz', and POSIXt input keeps whatever zone it carries.
+.origin_2_posix <- function(origin, tz = "UTC") {
+
+  if (length(tz) != 1L || is.na(tz) || !nzchar(tz)) tz <- "UTC"
+
+  if (is.null(origin)) return(.POSIXct(NA_real_, tz = tz))
+
+  if (inherits(origin, "POSIXt")) {
+    origin <- as.POSIXct(origin)
+    otz <- attr(origin, "tzone", exact = TRUE)
+    if (is.null(otz) || !length(otz) || !nzchar(otz[1L])) {
+      ## unset zone means the instant was resolved in local time: label it as
+      ## such (the instant is unchanged) so the origin is self-describing
+      sys_tz <- Sys.timezone()
+      attr(origin, "tzone") <-
+        if (length(sys_tz) == 1L && !is.na(sys_tz) && nzchar(sys_tz)) sys_tz else tz
+    }
+    return(origin)
+  }
+
+  if (inherits(origin, "Date")) {
+    out <- as.POSIXct(paste(format(origin), "00:00:00"), tz = tz)
+    out[is.na(origin)] <- NA
+    return(out)
+  }
+
+  if (is.numeric(origin)) return(.POSIXct(as.numeric(origin), tz = tz))
+
+  if (!is.character(origin)) {
+    if (all(is.na(origin))) return(.POSIXct(rep(NA_real_, length(origin)), tz = tz))
+    stop("'origin' must be a Date, POSIXt, or a date-time string.")
+  }
+
+  origin <- trimws(origin)
+  if (length(origin) == 1L) return(.parse_origin_chr(origin, tz))
+
+  out <- lapply(origin, .parse_origin_chr, tz = tz)
+  zones <- vapply(out, function(z) attr(z, "tzone") %||% tz, character(1))
+  out <- .POSIXct(vapply(out, as.numeric, numeric(1)),
+                  tz = if (length(unique(zones)) == 1L) zones[1L] else tz)
+  out
+}
 
 .normalise_time_unit <- function(u) {
   if (is.null(u) || length(u) != 1L || is.na(u)) return(NA_character_)
@@ -715,6 +863,15 @@ scale_tref <- function(x, scale = 1, units = NULL, verbose = TRUE) {
 .same_origin <- function(x, y) {
   if (.is_na_scalar(x) && .is_na_scalar(y)) return(TRUE)
   if (.is_na_scalar(x) || .is_na_scalar(y)) return(FALSE)
+
+  ## compare the instants, so that a Date, a POSIXct and a date-time string
+  ## denoting the same moment (in any zone) all count as the same origin
+  xt <- try(.origin_2_posix(x), silent = TRUE)
+  yt <- try(.origin_2_posix(y), silent = TRUE)
+  if (!inherits(xt, "try-error") && !inherits(yt, "try-error")) {
+    return(isTRUE(all.equal(as.numeric(xt), as.numeric(yt))))
+  }
+
   isTRUE(all.equal(x, y))
 }
 
@@ -735,7 +892,7 @@ scale_tref <- function(x, scale = 1, units = NULL, verbose = TRUE) {
 
 .tref_origin_offset <- function(origin_from, origin_to, tr) {
 
-  u <- units_time(tr)
+  u <- .normalise_time_unit(units_time(tr))
 
   if (length(u) != 1L || is.na(u)) {
     stop("Cannot shift tref origin because tref$units are missing.")
@@ -745,17 +902,12 @@ scale_tref <- function(x, scale = 1, units = NULL, verbose = TRUE) {
     stop("Cannot shift tref origin because one of the origins is NA.")
   }
 
-  ## harmonise classes
-  if (inherits(origin_from, "POSIXt") || inherits(origin_to, "POSIXt")) {
-    tz <- attr(origin_to, "tzone", exact = TRUE) %||%
-      attr(origin_from, "tzone", exact = TRUE) %||%
-      "UTC"
-    origin_from <- as.POSIXct(origin_from, tz = tz)
-    origin_to <- as.POSIXct(origin_to,   tz = tz)
-  } else {
-    origin_from <- as.Date(origin_from)
-    origin_to <- as.Date(origin_to)
-  }
+  ## harmonise classes and zones (the offset is between instants)
+  tz <- attr(origin_to, "tzone", exact = TRUE) %||%
+    attr(origin_from, "tzone", exact = TRUE) %||%
+    "UTC"
+  origin_from <- .origin_2_posix(origin_from, tz = tz)
+  origin_to <- .origin_2_posix(origin_to, tz = tz)
 
   if (u %in% c("second", "minute", "hour", "day", "week")) {
     return(
@@ -789,6 +941,70 @@ if (u == "quarter") {
   stop("Unsupported tref units: ", u)
 }
 
+## Numeric time values carried by an object, or NULL when it has none. Used to
+## show the affected range in .warn_tref_relabel().
+.get_time_values <- function(x) {
+
+  v <- if (inherits(x, "admove_tags")) {
+    x$t
+  } else if (inherits(x, "admove_cov")) {
+    suppressWarnings(as.numeric(attributes(x)$dimnames[[3]]))
+  } else if (inherits(x, "admove_data")) {
+    x$trange
+  } else if (is.numeric(x)) {
+    as.numeric(x)
+  } else {
+    NULL
+  }
+
+  if (is.null(v)) return(NULL)
+  v <- v[is.finite(v)]
+  if (length(v) == 0) return(NULL)
+
+  v
+}
+
+
+## Warn that a tref field was NA and has been filled in, which re-interprets the
+## stored time values instead of converting them. Gated on `verbose` like the
+## other diagnostics of add_tref(), so that the deliberate `tref(x) <- ...`
+## replacement methods (which pass verbose = FALSE) stay quiet.
+.warn_tref_relabel <- function(x, set_origin, set_units, origin_new, units_new,
+                               verbose = TRUE) {
+
+  if (!isTRUE(verbose)) return(invisible(NULL))
+
+  what <- c("origin"[isTRUE(set_origin)], "units"[isTRUE(set_units)])
+
+  new_txt <- paste(c(if (isTRUE(set_origin)) paste0("origin = ", format(origin_new)),
+                     if (isTRUE(set_units)) paste0("units = ", units_new)),
+                   collapse = ", ")
+
+  rng <- .get_time_values(x)
+  rng_txt <- if (is.null(rng)) "" else {
+    paste0(" The stored time values (range ", signif(min(rng), 8), " to ",
+           signif(max(rng), 8), ") are left unchanged.")
+  }
+
+  warning("tref$", paste(what, collapse = " and tref$"),
+          " of the object ", if (length(what) > 1) "were" else "was",
+          " NA and ", if (length(what) > 1) "have" else "has",
+          " been set to ", new_txt, ". There is no source time reference to ",
+          "convert from, so the values are re-interpreted, not converted.",
+          rng_txt,
+          " If they are not already expressed in these units since this origin, ",
+          "the object now sits on a different time axis than the rest of the ",
+          "model, and nothing downstream will fail: t2index() clamps ",
+          "out-of-range times to the nearest covariate slice. Fix by giving the ",
+          "object a real time reference when it is prepared, with the ",
+          "'date_origin', 'date_format' or 'date_decimal' argument of ",
+          "prep_tags() / prep_cov().",
+          call. = FALSE)
+
+  invisible(NULL)
+}
+
+
 .shift_time_values <- function(x, delta) {
 
   if (inherits(x, "admove_tags")) {
@@ -805,7 +1021,14 @@ if (u == "quarter") {
 
     x$trange <- x$trange - delta
     x$time_cov <- lapply(x$time_cov, function(x) x - delta)
-    x$time_spline <- lapply(x$time_spline, function(x) x - delta)
+    x$time_flow <- lapply(x$time_flow, function(x) x - delta)
+    ## Seasonal spline breakpoints are phases within the cycle, anchored at the
+    ## time origin, not absolute times: shifting them would rotate the seasonal
+    ## cycle and break the requirement that the first breakpoint is 0. Seasons
+    ## are re-anchored on the new origin instead.
+    x$time_spline <- lapply(x$time_spline, function(ts) {
+      if (isTRUE(attr(ts, "seasonal"))) ts else ts - delta
+    })
     x$pred$time <- x$pred$time - delta
 
   } else if (is.numeric(x) || is.matrix(x) || is.array(x)) {
@@ -820,14 +1043,16 @@ if (u == "quarter") {
 }
 
 
-.format_tref_short <- function(x, labw = 15) {
+.format_tref_short <- function(x, labw = 15, show_missing = FALSE) {
   stopifnot(inherits(x, "admove_tref"))
 
   ## Format origin nicely
   origin_txt <- NULL
   if (!is.null(x$origin) && length(x$origin) == 1L && !is.na(x$origin)) {
     if (inherits(x$origin, "POSIXt")) {
-      origin_txt <- format(x$origin, tz = "UTC", usetz = TRUE)
+      otz <- attr(x$origin, "tzone", exact = TRUE) %||% "UTC"
+      if (length(otz) != 1L || !nzchar(otz)) otz <- "UTC"
+      origin_txt <- format(x$origin, tz = otz, usetz = TRUE)
     } else if (inherits(x$origin, "Date")) {
       origin_txt <- format(x$origin)
     } else {
@@ -847,6 +1072,12 @@ if (u == "quarter") {
     period_txt <- as.character(x$period)
   }
 
+  if (show_missing) {
+    origin_txt <- origin_txt %||% "not specified"
+    units_txt <- units_txt %||% "not specified"
+    period_txt <- period_txt %||% "none"
+  }
+
   out <- c(
     if (!is.null(origin_txt))
       sprintf(paste0("  %-", labw, "s %s"), "origin:", origin_txt),
@@ -857,4 +1088,27 @@ if (u == "quarter") {
   )
 
   out
+}
+
+
+##' Print an admove time reference
+##'
+##' Shows the origin, the units of the stored time axis and the seasonal period.
+##' Fields that are not set print as \code{not specified} (the period as
+##' \code{none}).
+##'
+##' @param x An \code{admove_tref} object.
+##' @param ... Further arguments (unused).
+##'
+##' @return \code{x}, invisibly.
+##'
+##' @examples
+##' create_tref(origin = as.Date("2025-01-01"), units = "month")
+##'
+##' @export
+print.admove_tref <- function(x, ...) {
+  cat("admove time reference\n")
+  cat(.format_tref_short(x, show_missing = TRUE), sep = "\n")
+  cat("\n")
+  invisible(x)
 }
