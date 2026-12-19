@@ -134,10 +134,13 @@ test_that("the CTMC likelihood is unchanged (simulated mixed tag types)", {
   p[names(p) == "logSdO"] <- 0
 
   expect_equal(obj$fn(p), 58.1064407034172, tolerance = 1e-12)
+  ## the AD gradient carries more round-off than the value and differs across
+  ## platforms (BLAS, compiler) by a few 1e-10; a model change moves it by far
+  ## more than 1e-8
   expect_equal(as.vector(obj$gr(p)),
                c(-2.566432422679775, 0.171909381239490,
                  0.202997918291491, 0.252044377504307),
-               tolerance = 1e-10)
+               tolerance = 1e-8)
   ## element-wise, never the sum: a sum hides an index permutation completely
   expect_equal(obj$report(p)$loglik_tags,
                c(-2.77226413217149, -2.77203465731442, -2.77226413217149,
