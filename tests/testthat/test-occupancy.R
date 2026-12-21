@@ -57,6 +57,7 @@
 
 
 test_that("tag_occupancy() is the forward-backward product (timed detections)", {
+  skip_on_cran()
 
   fit <- .occ_fit()
   occ <- tag_occupancy(fit, times = c(0.25, 1, 2.5), dt = 0.01, verbose = FALSE)
@@ -103,6 +104,7 @@ test_that("tag_occupancy() is the forward-backward product (timed detections)", 
 
 
 test_that("tag_occupancy() smooths inside bins with detections (binned)", {
+  skip_on_cran()
 
   fit <- .occ_fit(detection_bin = 0.5)
   occ <- tag_occupancy(fit, times = c(0.25, 0.75, 1.2, 1.8, 2.5), dt = 0.01,
@@ -151,6 +153,7 @@ test_that("tag_occupancy() needs a CTMC fit", {
 
 
 test_that("tag_occupancy() gives the mark-recapture bridge", {
+  skip_on_cran()
 
   ## without the effort module the distribution between release and recapture
   ## is the bridge of the movement model: all mass in the release cell at the

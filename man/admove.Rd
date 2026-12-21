@@ -157,6 +157,8 @@ not supplied, they are generated automatically using \code{\link[=default_conf]{
 \code{\link[=default_par]{default_par()}}, and \code{\link[=default_map]{default_map()}}, respectively.
 }
 \examples{
+\donttest{
 fit <- admove(skjepo$sim, do_sdreport = FALSE)
+}
 
 }

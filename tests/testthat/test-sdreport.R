@@ -2,6 +2,7 @@
 
 
 test_that("add_sdreport passes ... through to RTMB::sdreport", {
+  skip_on_cran()
 
   fit <- small_fit()
 
@@ -21,6 +22,7 @@ test_that("add_sdreport passes ... through to RTMB::sdreport", {
 
 
 test_that("add_sdreport keeps its own arguments out of ...", {
+  skip_on_cran()
 
   fit <- small_fit()
 

@@ -97,13 +97,14 @@ test_that("the CTMC likelihood is unchanged (candidates fixture)", {
   obj <- ctmc_pin_obj(w = 0.3, t2 = 0.6)
   p <- obj$par
 
-  expect_equal(obj$fn(p), 8.32032492047344, tolerance = 1e-12)
+  expect_equal(obj$fn(p), 8.32032492047344, tolerance = 1e-10)
+  ## AD gradient round-off differs across platforms (see the simulated pin)
   expect_equal(as.vector(obj$gr(p)),
                c(-0.620482578352961, 0.664255723123156, -0.0144571032225782),
-               tolerance = 1e-10)
+               tolerance = 1e-8)
   expect_equal(obj$report(p)$loglik_tags,
                c(-2.77259579105665, -2.77408860361031, -2.77364052580627),
-               tolerance = 1e-12)
+               tolerance = 1e-10)
 })
 
 
@@ -112,13 +113,13 @@ test_that("the CTMC likelihood is unchanged (candidates at differing times)", {
   obj <- ctmc_pin_obj(w = 0.45, t2 = 0.85)
   p <- obj$par
 
-  expect_equal(obj$fn(p), 8.31799914003296, tolerance = 1e-12)
+  expect_equal(obj$fn(p), 8.31799914003296, tolerance = 1e-10)
   expect_equal(as.vector(obj$gr(p)),
                c(-0.46446564345987, 0.455685879549418, -0.00186869197800887),
-               tolerance = 1e-10)
+               tolerance = 1e-8)
   expect_equal(obj$report(p)$loglik_tags,
                c(-2.77259579105665, -2.77273241632939, -2.77267093264667),
-               tolerance = 1e-12)
+               tolerance = 1e-10)
 })
 
 
@@ -133,7 +134,8 @@ test_that("the CTMC likelihood is unchanged (simulated mixed tag types)", {
   ## the likelihood, not the start
   p[names(p) == "logSdO"] <- 0
 
-  expect_equal(obj$fn(p), 58.1064407034172, tolerance = 1e-12)
+  ## values also carry platform round-off (~1e-12 relative), so 1e-10 here
+  expect_equal(obj$fn(p), 58.1064407034172, tolerance = 1e-10)
   ## the AD gradient carries more round-off than the value and differs across
   ## platforms (BLAS, compiler) by a few 1e-10; a model change moves it by far
   ## more than 1e-8
@@ -146,7 +148,7 @@ test_that("the CTMC likelihood is unchanged (simulated mixed tag types)", {
                c(-2.77226413217149, -2.77203465731442, -2.77226413217149,
                  -2.77203465731442, -2.77180518245735,
                  -22.12924752043182, -22.11679042155545),
-               tolerance = 1e-12)
+               tolerance = 1e-10)
 })
 
 
@@ -223,6 +225,7 @@ ctmc_adv_obj <- function(nt_cov) {
 
 
 test_that("the CTMC generator follows the flow field time slices", {
+  skip_on_cran()
 
   a <- ctmc_adv_obj(6)
   b <- ctmc_adv_obj(1)
@@ -464,12 +467,14 @@ test_that("grouping is gated by the mode and by the configured tag types", {
 
 
 test_that("a release event gives the same likelihood as one pass per tag", {
+  skip_on_cran()
   .expect_group_equiv("plain", n = 4)
   .expect_group_equiv("six members", n = 6)
 })
 
 
 test_that("grouping preserves the observation-error variants", {
+  skip_on_cran()
   .expect_group_equiv("all", obs_var = c("none", "none", "all"))
   .expect_group_equiv("all_but_last", obs_var = c("none", "none", "all_but_last"))
 })

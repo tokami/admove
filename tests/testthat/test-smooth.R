@@ -277,6 +277,7 @@ test_that("\"rtmb\" smooth is not frozen at the taping point", {
 
 
 test_that("perturbed alpha gives the same nll and gradient under both smooths", {
+  skip_on_cran()
 
   ## Same guard at model level: the taxis drift is kappa * d/dx of the taxis
   ## smooth, so a derivative tape stuck at the taping point (alpha = 0, i.e. no

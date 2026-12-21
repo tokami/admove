@@ -46,6 +46,7 @@ test_that("a data.frame with one covariate column gives a named list", {
 
 
 test_that("SpatRaster input keeps full-precision cell centres", {
+  skip_on_cran()
 
   skip_if_not_installed("terra")
   g <- twelfth()

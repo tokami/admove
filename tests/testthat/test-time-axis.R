@@ -50,6 +50,7 @@ test_that("add_tref does not warn when the object has a real tref", {
 
 
 test_that("setup_data warns when tag times are clamped to the last cov slice", {
+  skip_on_cran()
 
   ctags <- prep_tags(skjepo$ctags, tag_type = "c",
                      names = c(t0 = "date_time", t1 = "date_caught",

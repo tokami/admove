@@ -81,6 +81,7 @@ test_that("check_conf validates kf_boundary", {
 
 
 test_that("clamping does not change the likelihood while tracks stay inside", {
+  skip_on_cran()
 
   objs <- .boundary_objs()
   sim <- small_sim()
@@ -99,6 +100,7 @@ test_that("clamping does not change the likelihood while tracks stay inside", {
 
 
 test_that("clamping keeps the likelihood finite when tracks leave the field", {
+  skip_on_cran()
 
   ## no interior gaps: leaving the rectangle is the only way out, which is
   ## exactly what the clamp is for

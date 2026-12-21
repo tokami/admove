@@ -111,7 +111,9 @@
 ##' estimates.
 ##'
 ##' @examples
+##' \donttest{
 ##' fit <- admove(skjepo$sim, do_sdreport = FALSE)
+##' }
 ##'
 ##' @importFrom RTMB MakeADFun sdreport
 ##' @importFrom stats nlminb

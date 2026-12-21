@@ -1,4 +1,5 @@
 test_that("release_predictions steps like the CTMC likelihood", {
+  skip_on_cran()
 
   grid <- create_grid(xrange = c(0, 1), yrange = c(0, 1), cellsize = 0.25,
                       verbose = FALSE)

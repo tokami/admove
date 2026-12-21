@@ -15,3 +15,5 @@
 data-raw
 ^dev$
 ^scratch$
+^tests/testthat/_problems$
+^tests/testthat/testthat-problems\.rds$

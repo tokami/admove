@@ -88,6 +88,7 @@ test_that("seasonal_fields is checked against the vector fields and the period",
 
 
 test_that("a seasonal field gives the likelihood of the tiled field", {
+  skip_on_cran()
 
   dat_s <- sadv_dat(cur_seasonal = TRUE)
   dat_t <- sadv_dat(n_years = 8)

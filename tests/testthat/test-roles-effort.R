@@ -170,6 +170,7 @@ test_that("with detection effort, a role gives the full model with the other coe
 
 
 test_that("a model with only a vector field fits and predicts with both engines", {
+  skip_on_cran()
 
   dat <- .re_dat(.re_fields()["cur"], effort = NULL)
   expect_null(dat$cov)

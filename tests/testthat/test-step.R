@@ -111,6 +111,7 @@ test_that("invalid min_dt and the retired dat$dt are rejected", {
 ## ------------------------------------------------------------ the engines
 
 test_that("the KF converges at second order in the step", {
+  skip_on_cran()
 
   sim <- .step_sim(nt = 4)
   p <- .step_obj(sim, 0.05)$par
@@ -127,6 +128,7 @@ test_that("the KF converges at second order in the step", {
 
 
 test_that("the CTMC is exact within a slice: sub-steps change nothing", {
+  skip_on_cran()
 
   sim <- .step_sim(nt = 4, cellsize = 0.25)
   o_inf <- .step_obj(sim, Inf, "ctmc")

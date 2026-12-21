@@ -12,6 +12,7 @@ test_that("time_2_date inverts date_2_time for fixed-length units", {
 })
 
 test_that("time_2_date round-trips date_2_time for month/year (calendar-aware)", {
+  skip_on_cran()
   tr <- create_tref("2003-01-01 UTC", units = "months")
   set.seed(2)
   d <- tr$origin + runif(1000, 0, 15 * 365.25) * 86400

@@ -25,6 +25,7 @@ advection_sim <- function(gamma = 0.5, drift_const = c(0.1, -0.05), ...) {
 
 
 test_that("get_advection() of a simulation: components and their sum", {
+  skip_on_cran()
 
   sim <- advection_sim()
   a <- get_advection(sim)
@@ -49,6 +50,7 @@ test_that("get_advection() of a simulation: components and their sum", {
 
 
 test_that("the components of a fit add up to the drift of the likelihood", {
+  skip_on_cran()
 
   sim <- advection_sim()
   fit <- suppressWarnings(admove(sim, verbose = FALSE))
@@ -104,6 +106,7 @@ test_that("seasonal panels are the union of the seasons of the drawn components"
 
 
 test_that("plot_advection() and its wrappers draw fits and simulations", {
+  skip_on_cran()
 
   sim <- advection_sim()
   fit <- suppressWarnings(admove(sim, verbose = FALSE))

@@ -43,6 +43,7 @@ test_that("ctags of a release event form one group, dtags stay single", {
 
 
 test_that("grouping is exact without drift and converges with the step", {
+  skip_on_cran()
 
   sim <- .kfg_sim()
 
@@ -71,6 +72,7 @@ test_that("grouping is exact without drift and converges with the step", {
 
 
 test_that("grouped and per-tag passes report the same per-tag quantities", {
+  skip_on_cran()
 
   sim <- .kfg_sim()
   o_g <- .kfg_obj(sim, "auto", 0.01)

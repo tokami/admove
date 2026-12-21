@@ -59,6 +59,7 @@ test_that("the parameters follow the fields of each role", {
 
 
 test_that("a role gives the likelihood of the full model with the other coefficients at 0", {
+  skip_on_cran()
 
   dat <- roles_dat()
 
@@ -102,6 +103,7 @@ test_that("a role gives the likelihood of the full model with the other coeffici
 
 
 test_that("the CTMC generator cache keys on the taxis slices as well", {
+  skip_on_cran()
 
   ## taxis on the time-varying 'a', diffusion on 'b': static, or the same
   ## values repeated in every slice of 'a'. Keyed on the diffusion slices
@@ -184,6 +186,7 @@ test_that("setup_data takes the fields apart by kind and checks their names", {
 
 
 test_that("a field in no role, or under a constant diffusion, leaves the model unchanged", {
+  skip_on_cran()
 
   ## 'a' changes at t = 1 and 2; with taxis on the static 'b' and diffusion
   ## constant or on 'b', 'a' must not cut the time grid, the CTMC lattice or
@@ -246,6 +249,7 @@ test_that("the simulators match an unnamed seasonal_fields to the fields as give
 
 
 test_that("plot_compare matches the preference panels by field name", {
+  skip_on_cran()
 
   dat <- roles_dat()
   conf <- default_conf(dat, verbose = FALSE)

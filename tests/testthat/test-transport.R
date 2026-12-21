@@ -102,6 +102,7 @@ test_that("default_map sets up gamma and the constant drift from conf", {
 
 
 test_that("drift_const works without a field and next to one", {
+  skip_on_cran()
 
   ## without a vector field, the constant drift is the only advection
   dat <- small_sim()$dat
@@ -226,6 +227,7 @@ test_that("advection with zero coefficients leaves the likelihood unchanged", {
 
 
 test_that("the entrainment coefficient is recovered from simulated tags", {
+  skip_on_cran()
 
   grid <- create_grid(cellsize = 0.1, verbose = FALSE)
   cov <- withr::with_seed(3, sim_cov(grid, nt = 2, verbose = FALSE))

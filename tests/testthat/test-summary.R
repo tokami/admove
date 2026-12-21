@@ -66,6 +66,7 @@ test_that(".par_display_labels maps element names to summary row names", {
 
 
 test_that("summary prints one row per estimated parameter", {
+  skip_on_cran()
 
   sim <- small_sim()
   conf <- sim$conf

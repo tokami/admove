@@ -140,6 +140,7 @@ test_that("summarise_tag_pred computes the skill measures", {
 
 
 test_that("the prediction plots draw without error", {
+  skip_on_cran()
 
   fit <- small_fit(report = TRUE)
   pred <- .pred_osa()
@@ -174,6 +175,7 @@ test_that("the prediction plots draw without error", {
 
 
 test_that("tag_predictions runs the likelihood's own CTMC pass", {
+  skip_on_cran()
 
   grid <- create_grid(xrange = c(0, 1), yrange = c(0, 1), cellsize = 0.25,
                       verbose = FALSE)

@@ -239,6 +239,7 @@ test_that("season weights are cyclic, non-negative and sum to one", {
 
 
 test_that("smooth bases with equal seasonal coefficients reproduce one season", {
+  skip_on_cran()
 
   sim <- tiny_sim()
   dat <- sim$dat

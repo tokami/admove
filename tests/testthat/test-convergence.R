@@ -138,6 +138,7 @@ test_that("a fit stores its convergence checks and summary lists them", {
 
 
 test_that("the small fit passes all checks with an sdreport", {
+  skip_on_cran()
 
   fit <- small_fit(sdreport = TRUE)
 
@@ -205,6 +206,7 @@ test_that("admove() records the Newton steps and keeps last.par.best on the esti
 
 
 test_that("admove() passes 'control' on to nlminb", {
+  skip_on_cran()
 
   sim <- tiny_sim()
   fit <- suppressWarnings(
@@ -276,6 +278,7 @@ test_that("bounds follow the map: one per estimated parameter, in obj$par order"
 
 
 test_that("a bound given as one value binds and fails the bounds check", {
+  skip_on_cran()
 
   fit0 <- small_fit()
   b_hat <- unname(fit0$opt$par[names(fit0$opt$par) == "beta"])
